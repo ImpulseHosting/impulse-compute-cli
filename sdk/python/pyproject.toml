@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "impulse-compute"
+version = "0.1.1"
+description = "The ImpulseCompute SDK: sandboxes, commands, files and previews over the Compute API."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = [
+  "httpx>=0.27,<1",
+  "typing_extensions>=4.7",
+]
+keywords = ["impulse", "compute", "sandbox", "microvm", "code-execution"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/ImpulseHosting/impulse-compute-cli/tree/main/sdk/python"
+Repository = "https://github.com/ImpulseHosting/impulse-compute-cli"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "mypy>=1.10,<2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/impulse_compute"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/impulse_compute", "tests", "scripts", "README.md", "LICENSE"]
+
+[tool.mypy]
+strict = true
+python_version = "3.9"
+files = ["src/impulse_compute", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# Read as the Python 3.9 the package supports: a newer interpreter's copies of these use newer syntax, and the SDK
+# never reaches into them.
+[[tool.mypy.overrides]]
+module = ["anyio", "anyio.*", "sniffio", "sniffio.*"]
+follow_imports = "skip"

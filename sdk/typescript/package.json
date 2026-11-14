@@ -1,0 +1,55 @@
+{
+  "name": "@impulsehosting/compute",
+  "version": "0.1.1",
+  "description": "The ImpulseCompute SDK: sandboxes, commands, files and previews over the Compute API.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ImpulseHosting/impulse-compute-cli.git",
+    "directory": "sdk/typescript"
+  },
+  "homepage": "https://github.com/ImpulseHosting/impulse-compute-cli/tree/main/sdk/typescript#readme",
+  "keywords": [
+    "impulse",
+    "compute",
+    "sandbox",
+    "microvm",
+    "code-execution"
+  ],
+  "type": "module",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test build/test/*.test.js",
+    "prepack": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,125 @@
+# Publishes the SDKs: npm @impulsehosting/compute and PyPI impulse-compute.
+# A tag sdk-vX.Y.Z on main publishes the version both packages carry, which
+# must be X.Y.Z. A manual run builds and checks both; on main it also
+# publishes to the registries its `publish` input names (none by default).
+# Each registry is skipped when it already has the version, so a run can be
+# made again after one registry failed.
+#
+# Both registries take this workflow as the packages' trusted publisher: it
+# proves itself with GitHub's OpenID Connect token, so no publishing token is
+# kept anywhere, and npm records each version's provenance.
+name: sdk-release
+
+on:
+  push:
+    tags: ['sdk-v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: The registries to publish the packages' version to (from main only)
+        type: choice
+        options: [none, npm, pypi, both]
+        default: none
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The packages' version (one, and the tag's on a tag, which must be on main)
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ts=$(node -p 'require("./sdk/typescript/package.json").version')
+          py=$(python3 -c 'import tomllib; print(tomllib.load(open("sdk/python/pyproject.toml", "rb"))["project"]["version"])')
+          [ "$ts" = "$py" ] || { echo "::error::the packages' versions differ: npm $ts, PyPI $py"; exit 1; }
+          if [ "$REF_TYPE" = tag ]; then
+            [ "$REF_NAME" = "sdk-v$ts" ] || { echo "::error::the tag $REF_NAME is not sdk-v$ts"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tag is not on main"; exit 1; }
+          fi
+          echo "version $ts"
+      - name: TypeScript, tested, built and packed
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm pack
+      - name: Python, tested, built and checked
+        working-directory: sdk/python
+        run: |
+          python -m pip install -e '.[dev]' build twine
+          python -m pytest -q
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: sdk/typescript/impulsehosting-compute-*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: sdk/python/dist/*
+          if-no-files-found: error
+
+  pypi:
+    if: >-
+      github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      (inputs.publish == 'pypi' || inputs.publish == 'both'))
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+
+  npm:
+    if: >-
+      github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      (inputs.publish == 'npm' || inputs.publish == 'both'))
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      # npm publishes through OIDC (trusted publishing) from 11.5.1; Node 24's
+      # npm is newer.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: npm-package
+          path: package
+      - name: Publish
+        run: |
+          tgz=$(ls package/impulsehosting-compute-*.tgz)
+          version=$(tar -xOzf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+          if npm view "@impulsehosting/compute@$version" version > /dev/null 2>&1; then
+            echo "@impulsehosting/compute $version is on npm already"
+            exit 0
+          fi
+          # ./ names a file: npm reads a bare a/b.tgz as a GitHub repository.
+          npm publish "./$tgz" --access public
