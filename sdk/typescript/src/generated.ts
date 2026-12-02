@@ -35,6 +35,13 @@ export interface Limits {
   sandbox_hours_month?: number;
   build_minutes_month?: number;
   max_sandbox_ttl?: Duration;
+  /**
+   * The disk the environment may keep, in GiB: its memory snapshots and its images, as used.disk_gb counts
+   * them. At or past it, new services, deployments, jobs, job versions, templates and sandboxes are refused
+   * (429 quota_exceeded naming disk_gb) until disk is freed or the limit is raised; what exists keeps working
+   * (services serve, sleep and wake, sandboxes pause and resume, rollbacks, restarts and runs go on, and
+   * anything may be deleted).
+   */
   disk_gb?: number;
   idle_suspend_minimum?: Duration;
   /**
@@ -54,6 +61,10 @@ export interface Limits {
    */
   templates?: number;
   /**
+   * Custom domains the environment may keep.
+   */
+  custom_domains?: number;
+  /**
    * Schedules the environment's jobs may have, across them.
    */
   schedules?: number;
@@ -69,6 +80,24 @@ export interface Limits {
    * Pushes to the Impulse git remote the environment may make in any hour.
    */
   git_pushes_per_hour?: number;
+  /**
+   * Trace units the environment may keep in a UTC day: a span of up to 2 KiB as stored is one.
+   */
+  trace_units_day?: number;
+  /**
+   * Pull requests' previews the environment may keep open at once; they count toward no services.
+   */
+  previews?: number;
+  /**
+   * The environment's egress allowance: what its workloads may send in a calendar month (UTC), in GB (a
+   * billion bytes), before their outbound traffic is slowed. An egress pack raises it.
+   */
+  egress_gb_month?: number;
+  /**
+   * Past the egress allowance, the rate the workloads' outbound traffic is slowed to, in megabits a second,
+   * shared between them (each keeps at least 0.1), until the allowance is raised or the month ends.
+   */
+  egress_slowed_mbps?: number;
   /**
    * Whether services may stay always on (idle_suspend null).
    */
@@ -166,6 +195,9 @@ export interface Service {
   idle_suspend?: string | null;
   bindings?: WorkloadBinding[];
   binding_rotation?: "roll" | "notify";
+  /**
+   * The hostnames of the active custom domains serving it (a domain's state is at /domains?service=).
+   */
   custom_domains?: string[];
   firewall_policy?: string;
   /**
@@ -179,6 +211,17 @@ export interface Service {
    * for other kinds.
    */
   warnings?: string[];
+  /**
+   * A pull request's preview alone: the name of the service it previews. A preview follows its service, and
+   * the platform alone changes it: a change, a deployment, an activation, a restart, a schedule, a custom
+   * domain or a variable scoped to its name is refused (409 preview_managed); DELETE
+   * /services/{service}/previews/{pull_request} removes it.
+   */
+  preview_of?: string;
+  /**
+   * A pull request's preview alone: its pull request's number.
+   */
+  pull_request?: number;
   revision: string;
   /**
    * An RFC 3339 time.
@@ -216,7 +259,7 @@ export interface ServiceHealthCheck {
 }
 
 /**
- * Concurrency autoscaling. min_instances 0 = scale to zero. Workers scale manually (min = max) at GA.
+ * Concurrency autoscaling. min_instances 0 = scale to zero. Workers scale manually (min = max).
  */
 export interface Scaling {
   /**
@@ -278,6 +321,10 @@ export interface WorkloadBinding {
    */
   prefix?: string;
   /**
+   * Marked for its pull requests' previews too (a service's opt-in alone; absent: unmarked).
+   */
+  previews?: boolean;
+  /**
    * The binding's variables the workload does not take from it: the workload's own variable of the name
    * replaces them (a deployed service's as its current deployment has its variables, which its instances'
    * next boots take; any other workload's as its variables are now), or an earlier binding that gives it
@@ -328,7 +375,12 @@ export interface ServiceCreate {
    * policy's pairs, so under an allowlist each binding also counts at a binding's most grants (16) against
    * the names and address:port pairs one workload's policy takes (256); an open policy reaches them already,
    * and none reaches nothing. A change of the service's policy also counts its deployments that still run, or
-   * are on their way, with the bindings each uses.
+   * are on their way, with the bindings each uses. A function service also gets its auth binding's
+   * SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY as SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY, and
+   * each as SUPABASE_PUBLISHABLE_KEYS and SUPABASE_SECRET_KEYS ({"default":"KEY"}, the single-key variable's
+   * key), and its first database binding's URL as SUPABASE_DB_URL, each where no variable of the name is set
+   * otherwise (its own, the environment's, a binding's), and while its environment stays within what one
+   * workload takes.
    */
   bindings?: BindingRef[];
   /**
@@ -365,12 +417,11 @@ export interface ServiceCreateHealthCheck {
 export interface BindingRef {
   binding: string;
   /**
-   * read_write: the binding's credential as it is. read_only is not available yet (refused). Default:
-   * `read_write`
+   * read_write: the binding's credential as it is. read_only is reserved, and refused. Default: `read_write`
    */
   access?: "read_only" | "read_write";
   /**
-   * Postgres: limit to these schemas. Not available yet (refused).
+   * Postgres: limit to these schemas. Reserved, and refused.
    */
   schemas?: string[];
   /**
@@ -387,6 +438,11 @@ export interface BindingRef {
    * changes.
    */
   prefix?: string;
+  /**
+   * A service's alone: its pull requests' previews get the binding too. Unmarked, a preview has none of it.
+   * Default: `false`
+   */
+  previews?: boolean;
 }
 
 export interface ServiceUpdate {
@@ -446,9 +502,12 @@ export interface Deployment {
   service: string;
   state: "queued" | "building" | "starting" | "healthy" | "canary" | "active" | "superseded" | "rolled_back" | "failed";
   /**
-   * binding_rotation is a binding's new credential (or its deletion) rolling the service.
+   * binding_rotation is a binding's new credential (or its deletion) rolling the service. platform is the
+   * platform's update of the service's guest kernel: a copy of its active deployment (the same code,
+   * variables and settings), rolled out as any deployment is (its health checks, its canary, its rollback
+   * window), with nothing for the customer to do.
    */
-  trigger?: "api" | "cli" | "git_push" | "github" | "rollback" | "schedule" | "binding_rotation";
+  trigger?: "api" | "cli" | "git_push" | "github" | "rollback" | "schedule" | "binding_rotation" | "platform";
   /**
    * The share of the service's requests a canary takes, in percent; null unless the deployment is a canary.
    */
@@ -464,7 +523,12 @@ export interface Deployment {
    * `root_not_found` (the service's root is not a directory in the commit), `too_large` (past the plan's
    * upload size), `source_refused` (the repository's grant ended), `source_changed` (the service's source
    * changed first), `rate_limited` (the plan's pushes in an hour are spent: a deployment from git counts as
-   * one), `source_timed_out` or `source_failed`.
+   * one), `source_timed_out` or `source_failed`. A pull request's preview's deployment that is `starting` may
+   * say `waiting_for_capacity`: the plan's awake capacity has no room for it (previews yield to production,
+   * and together take at most half of it), so it waits for room instead of failing, and starts once there is
+   * some. The code clears when it starts. One larger by itself than the previews' half fails at once instead
+   * (`quota_exceeded`). A platform update's deployment (trigger `platform`) put off on its way fails with
+   * `platform_update_put_off`: the service keeps running as it was, and the update is made again later.
    */
   reason_code?: string | null;
   /**
@@ -473,7 +537,8 @@ export interface Deployment {
    */
   message?: string | null;
   /**
-   * Why the deployment failed or was rolled back, in words (reason_code is the code).
+   * Why the deployment failed or was rolled back, or why a preview's deployment waits for the plan's
+   * capacity, in words (reason_code is the code).
    */
   reason?: string | null;
   /**
@@ -1566,6 +1631,11 @@ export interface EnvVar {
    */
   cloak?: EnvVarCloak | null;
   /**
+   * Whether pull requests' previews get it: a plain variable always, a secret only when marked for previews,
+   * and the @previews scope's always (over their service's and the environment's of the same name).
+   */
+  previews?: boolean;
+  /**
    * An RFC 3339 time.
    */
   updated_at?: string;
@@ -1608,6 +1678,11 @@ export interface SetEnvVarRequest {
    * Default: `next_deploy`
    */
   apply?: "next_deploy" | "restart";
+  /**
+   * A secret alone: pull requests' previews get it too (off until marked). Omitted, a secret keeps its mark.
+   * A plain variable reaches previews always.
+   */
+  previews?: boolean;
 }
 
 /**
@@ -1672,6 +1747,193 @@ export interface Binding {
    * An RFC 3339 time.
    */
   updated_at: string;
+}
+
+export interface DomainPage {
+  items: Domain[];
+  next_cursor: string | null;
+}
+
+export interface Domain {
+  id: string;
+  /**
+   * Lowercase, with no trailing dot; an international name as punycode.
+   */
+  hostname: string;
+  /**
+   * Its open alerts (a renewal blocked or failing, a certificate near its end, its name claimed elsewhere).
+   * Read views alone.
+   */
+  alerts?: Alert[];
+  /**
+   * The service it serves (null for none).
+   */
+  service: DomainServiceVariant1 | null;
+  /**
+   * pending: waiting for its records. issuing: verified, its certificate on its way. active: serving its
+   * certificate. failed: no certificate, and none ordered until it is checked.
+   */
+  state: "pending" | "issuing" | "active" | "failed";
+  /**
+   * Why it waits or failed (null when there's nothing to say).
+   */
+  reason: DomainReasonVariant1 | null;
+  /**
+   * The records to add at the name's DNS, and whether its last check saw each.
+   */
+  records: DomainRecordsItem[];
+  /**
+   * Its addresses are a recognized proxy's (Cloudflare).
+   */
+  proxied: boolean;
+  /**
+   * Its certificate (null until one is issued).
+   */
+  certificate: DomainCertificate | null;
+  /**
+   * An active domain's renewal (null otherwise).
+   */
+  renewal: DomainRenewal | null;
+  /**
+   * Send it as If-Match to change the domain only as you read it.
+   */
+  revision: string;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  updated_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  checked_at: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  verified_at: string | null;
+}
+
+export interface Alert {
+  id: string;
+  kind: "usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability";
+  /**
+   * A limit's name; a service's ID; a refusal's site and limit (wake:concurrent_vcpu); a domain's ID.
+   */
+  subject: string;
+  /**
+   * The reading's period: a UTC month (2026-11), a UTC day (2026-11-18), or none (empty).
+   */
+  period: string;
+  level: "warning" | "critical";
+  /**
+   * 80 or 100 (a share of the limit), a cause (renewal_blocked, certificate_expired, ...), or the most severe
+   * advisory's severity (malicious, critical, high, ...).
+   */
+  threshold: string;
+  /**
+   * Each change and the resolution take the next.
+   */
+  revision: number;
+  /**
+   * The kind's fields: a limit's name, value and use; a service's name and whether it runs; a refusal's site
+   * and limit; a domain's hostname and cause; a service's name, its advisories (by ID) and how many there
+   * are, by severity.
+   */
+  fields: Record<string, unknown>;
+  state: "open" | "resolved";
+  /**
+   * An RFC 3339 time.
+   */
+  opened_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  changed_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  resolved_at: string | null;
+  resolution: "period_ended" | "limit_raised" | "cleared" | "removed" | null;
+}
+
+export interface DomainServiceVariant1 {
+  id: string;
+  name: string;
+}
+
+export interface DomainReasonVariant1 {
+  code: "txt_missing" | "txt_ambiguous" | "not_pointing" | "caa_forbids" | "dns_unknown" | "checks_stopped" | "claimed_elsewhere" | "service_not_serving" | "proxy_unreachable" | "validation_failed" | "certificate_expired";
+  message: string;
+}
+
+export interface DomainRecordsItem {
+  type: "CNAME" | "TXT";
+  name: string;
+  value: string;
+  /**
+   * seen: there as given (the CNAME naming its value, the TXT holding this domain's value; another value is
+   * missing). hidden: a CNAME behind a proxy, which hides it. unknown: its DNS servers didn't answer, or it
+   * isn't checked yet.
+   */
+  seen: "seen" | "missing" | "hidden" | "unknown";
+}
+
+/**
+ * Its certificate (null until one is issued).
+ */
+export interface DomainCertificate {
+  /**
+   * An RFC 3339 time.
+   */
+  expires_at: string;
+  /**
+   * The certificate authority that issued it.
+   */
+  issuer: string;
+  /**
+   * When it renews (a time in the authority's renewal window, or two thirds of its life). An RFC 3339 time.
+   */
+  renews_after: string;
+}
+
+/**
+ * An active domain's renewal (null otherwise).
+ */
+export interface DomainRenewal {
+  /**
+   * blocked: its records stopped passing, so it isn't renewed until they pass again. failing: its last
+   * attempt didn't succeed (the certificate authority refused it, or its proxy didn't pass the challenge
+   * through), and it is tried again, within a day.
+   */
+  state: "ok" | "blocked" | "failing";
+  reason: DomainRenewalReasonVariant1 | null;
+  /**
+   * When its certificate ends. An RFC 3339 time.
+   */
+  serves_until: string;
+}
+
+export interface DomainRenewalReasonVariant1 {
+  code: "txt_missing" | "not_pointing" | "caa_forbids" | "validation_failed" | "proxy_unreachable";
+  message: string;
+}
+
+export interface DomainCreate {
+  hostname: string;
+  /**
+   * The service it serves: its ID or name (none if absent).
+   */
+  service?: string | null;
+}
+
+export interface DomainUpdate {
+  /**
+   * The service it serves: its ID or name, or null for none.
+   */
+  service: string | null;
 }
 
 export interface ListFirewallPoliciesResponse {
@@ -1739,6 +2001,28 @@ export interface Usage {
   period_end: string;
   used: UsageUsed;
   limits: Limits;
+  /**
+   * The disk kept now against limits.disk_gb. Full, the environment's new services, deployments, jobs, job
+   * versions, templates and sandboxes are refused (429 quota_exceeded naming disk_gb) until it deletes what
+   * it no longer needs or the limit is raised; what runs keeps running.
+   */
+  disk?: UsageDisk;
+  traces?: TraceDay;
+  /**
+   * The month's budgets the plan sets (build minutes, sandbox hours, egress in GB): an alert opens at 80% and
+   * 100%. At 100% of egress_gb_month the workloads' outbound traffic is slowed (egress).
+   */
+  budgets: UsageBudgetsItem[];
+  /**
+   * The open alerts about these numbers (usage, disk, tracing_paused).
+   */
+  alerts: Alert[];
+  /**
+   * The month's egress against the allowance. Once the workloads have sent egress_gb_month, their outbound
+   * traffic is slowed, not stopped, until a pack raises the allowance or the month ends; slowing starts and
+   * ends within a minute of either.
+   */
+  egress?: UsageEgress;
 }
 
 export interface UsageUsed {
@@ -1763,7 +2047,8 @@ export interface UsageUsed {
    */
   build_seconds?: number;
   /**
-   * Bytes the environment's workloads sent.
+   * Bytes the environment's workloads and builds sent, less what the platform dropped of them (its rate
+   * limits, a firewall policy's refusals, a slowed rate).
    */
   egress_bytes?: number;
   /**
@@ -1775,6 +2060,248 @@ export interface UsageUsed {
    * service's active and previous deployments and of each job's current version.
    */
   disk_gb?: number;
+}
+
+/**
+ * The disk kept now against limits.disk_gb. Full, the environment's new services, deployments, jobs, job
+ * versions, templates and sandboxes are refused (429 quota_exceeded naming disk_gb) until it deletes what it
+ * no longer needs or the limit is raised; what runs keeps running.
+ */
+export interface UsageDisk {
+  /**
+   * Whether the environment keeps its disk_gb or more now, so new work that keeps disk is refused.
+   */
+  full: boolean;
+}
+
+/**
+ * The environment's traces today (a UTC day).
+ */
+export interface TraceDay {
+  /**
+   * The day (UTC).
+   */
+  day: string;
+  units_kept: number;
+  spans_kept: number;
+  /**
+   * The plan's trace units a day (null: no limit).
+   */
+  units_limit: number | null;
+  /**
+   * The day's units are spent: spans are not kept until the day ends.
+   */
+  paused: boolean;
+  /**
+   * Spans not kept today, and the units they would have taken, by reason: quota (past the day's units), pace
+   * (past a minute's share of what is left of the day), reserve (the gateway's spans of failed requests past
+   * their tenth of the units), trace_cap (past the 2,000 spans a trace keeps), off (tracing was off),
+   * untraced (a workload Impulse does not trace), redaction (a secret that could not be read to redact it),
+   * lost (spans that could not be stored).
+   */
+  dropped: Record<string, TraceDayDroppedValue>;
+}
+
+export interface TraceDayDroppedValue {
+  spans: number;
+  units: number;
+}
+
+export interface UsageBudgetsItem {
+  name: "build_minutes_month" | "sandbox_hours_month" | "egress_gb_month";
+  limit: number;
+  use: number;
+  /**
+   * The percentage of the limit used.
+   */
+  share: number;
+}
+
+/**
+ * The month's egress against the allowance. Once the workloads have sent egress_gb_month, their outbound
+ * traffic is slowed, not stopped, until a pack raises the allowance or the month ends; slowing starts and
+ * ends within a minute of either.
+ */
+export interface UsageEgress {
+  /**
+   * Whether the workloads are slowed now.
+   */
+  slowed: boolean;
+  /**
+   * The rate the workloads are slowed to, shared between them (each keeps at least 0.1), in megabits a
+   * second; null where the plan sets no egress allowance.
+   */
+  slowed_mbps: number | null;
+}
+
+export interface AlertPage {
+  items: Alert[];
+  next_cursor: string | null;
+  /**
+   * The feed's head as the list's first page was read (each page answers it): follow GET /alert-events from
+   * it.
+   */
+  feed_cursor: string;
+}
+
+export interface AlertEventPage {
+  items: AlertEvent[];
+  /**
+   * Where the next read starts. Always present.
+   */
+  next_cursor: string;
+}
+
+/**
+ * An event as the feed and webhooks carry it. Fields are added in later versions, never renamed or dropped.
+ */
+export interface AlertEvent {
+  version: 1;
+  id: string;
+  /**
+   * webhook.test: a webhook's test, sent to it alone.
+   */
+  type: "alert.opened" | "alert.changed" | "alert.resolved" | "feed.gap" | "webhook.test";
+  /**
+   * An RFC 3339 time.
+   */
+  at: string;
+  /**
+   * The environment's first judging recorded what it found: webhooks and email skip it.
+   */
+  backfill: boolean;
+  environment: AlertEventEnvironment;
+  /**
+   * The alert at this event's revision (absent for feed.gap).
+   */
+  alert?: Record<string, unknown>;
+  /**
+   * A feed.gap's scope, its UTC day and resumes_at: the feed records nothing more until then.
+   */
+  gap?: Record<string, unknown>;
+  summary: string;
+}
+
+export interface AlertEventEnvironment {
+  id: string;
+  handle: string;
+}
+
+export interface AlertWebhookList {
+  items: AlertWebhook[];
+}
+
+/**
+ * A webhook receiving the environment's alert events (alert.opened, alert.changed, alert.resolved, feed.gap),
+ * each delivered at least once within a day, in no order (each carries its alert's revision); and
+ * webhook.challenge and webhook.test when asked.
+ */
+export interface AlertWebhook {
+  id: string;
+  /**
+   * Its whole URL (to a key with compute:manage alone).
+   */
+  url?: string;
+  /**
+   * Its URL's scheme and host.
+   */
+  url_host: string;
+  /**
+   * A changed URL waiting for its challenge (to a key with compute:manage alone).
+   */
+  url_next?: string;
+  /**
+   * A changed URL's scheme and host, served once its challenge is echoed.
+   */
+  url_changing_to: string | null;
+  state: "pending_verification" | "active" | "paused";
+  /**
+   * Paused by its owner; by its host name resolving to no public address; by its receiver answering 410; or
+   * after 20 deliveries in a row its receiver refused. PATCH paused false resumes it (one whose receiver
+   * answered 410 waits for its challenge's echo, as a new one does).
+   */
+  paused_reason: "owner" | "address_refused" | "gone" | "failures" | null;
+  /**
+   * The alert kinds it receives (empty: every kind).
+   */
+  kinds: ("usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability")[];
+  /**
+   * The lowest level it is sent an alert at; once sent one, it is sent every later revision of that alert,
+   * whatever its level.
+   */
+  min_level: "warning" | "critical";
+  /**
+   * An RFC 3339 time.
+   */
+  verified_at: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  last_success_at: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  last_failure_at: string | null;
+  /**
+   * How the last failed delivery ended (answered 503, no answer within 5s...).
+   */
+  last_failure: string | null;
+  deliveries_waiting: number;
+  secret_rotation: AlertWebhookSecretRotation;
+  /**
+   * Its signing secret, shown once: when it is made, and (the new one) by a rotation.
+   */
+  secret?: string;
+  /**
+   * Send it as If-Match to change the webhook only as you read it.
+   */
+  revision: string;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+}
+
+export interface AlertWebhookSecretRotation {
+  /**
+   * A new secret is staged: both sign until it is activated.
+   */
+  staged: boolean;
+  /**
+   * An RFC 3339 time.
+   */
+  rotated_at: string | null;
+}
+
+export interface AlertWebhookCreate {
+  /**
+   * An https URL on port 443 at a public host name, with no user and no fragment.
+   */
+  url: string;
+  /**
+   * Omitted or empty: every kind.
+   */
+  kinds?: ("usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability")[];
+  /**
+   * Default: `warning`
+   */
+  min_level?: "warning" | "critical";
+}
+
+export interface AlertWebhookUpdate {
+  url?: string;
+  kinds?: ("usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability")[];
+  min_level?: "warning" | "critical";
+  paused?: boolean;
+}
+
+export interface AlertWebhookTest {
+  outcome: "delivered" | "failed" | "refused" | "gone" | "address_refused";
+  /**
+   * The receiver's HTTP status (null: none).
+   */
+  status: number | null;
+  detail: string | null;
 }
 
 export interface SourceConfig {
@@ -1789,6 +2316,14 @@ export interface SourceConfig {
    */
   remote_url?: string | null;
   last_deployed_commit?: string | null;
+  /**
+   * A github source's: its open pull requests get previews.
+   */
+  previews?: boolean;
+  /**
+   * A github source's: bots' pull requests get previews too.
+   */
+  preview_bots?: boolean;
   revision: string;
 }
 
@@ -1832,6 +2367,16 @@ export interface SourceConfigWriteGithub {
    * Default: `auto`
    */
   builder?: "auto" | "node" | "deno" | "dockerfile" | "binary";
+  /**
+   * A preview for each open pull request into the branch, from the repository's own branches and by people
+   * who can write to it, at its own URL, made again at each push and removed when it closes (or after seven
+   * days without one). Omitted: as it is (off until turned on).
+   */
+  previews?: boolean;
+  /**
+   * Bots' pull requests (Dependabot, Renovate) previewed too, with previews on. Omitted: as it is (off).
+   */
+  preview_bots?: boolean;
 }
 
 export interface CreateGithubInstallLinkResponse {
@@ -1864,36 +2409,559 @@ export interface ListGithubRepositoriesResponseItemsItem {
   private?: boolean;
 }
 
+export interface PreviewPage {
+  items: Preview[];
+  next_cursor: string | null;
+}
+
+/**
+ * A service's preview of one of its repository's open pull requests: made for one into its branch, from the
+ * repository's own branch, by a person who can write to the repository (a bot's when the source previews
+ * bots'), that changes something under its root, within the plan's previews. A fork's pull request gets none.
+ */
+export interface Preview {
+  pull_request: number;
+  /**
+   * The pull request's author's GitHub login.
+   */
+  author: string;
+  /**
+   * Its head's branch.
+   */
+  branch: string;
+  /**
+   * Its head commit.
+   */
+  commit_sha: string;
+  /**
+   * waiting: not made yet (its turn for the plan's previews, its build minutes or fetches, or being judged);
+   * building (its deployment may wait for the plan's capacity: reason says so); active, at url; failed (its
+   * deployment did: its service's deployments say why); destroying; refused (reason says why); skipped:
+   * nothing under the service's root changes; removed until its next push (through the API, or after seven
+   * days without a push).
+   */
+  state: "waiting" | "building" | "active" | "failed" | "destroying" | "refused" | "skipped" | "removed";
+  /**
+   * Why it has no preview made; once one is, why its deployment waits for the plan's capacity while it waits
+   * (previews yield to production). Null otherwise.
+   */
+  reason?: string | null;
+  /**
+   * Its preview's own service, read with GET /services/{service} (absent while none is made).
+   */
+  service?: string;
+  /**
+   * Absent until it is active.
+   */
+  url?: string;
+  /**
+   * When its running deployment went live (active alone). An RFC 3339 time.
+   */
+  deployed_at?: string | null;
+  /**
+   * Removed then unless the pull request is pushed to; the push makes it again. An RFC 3339 time.
+   */
+  expires_at: string;
+  /**
+   * When its preview was made (absent while none is). An RFC 3339 time.
+   */
+  created_at?: string;
+}
+
+export interface VulnerabilityPage {
+  service: string;
+  /**
+   * The deployment read (null when the service runs none).
+   */
+  deployment: string | null;
+  sbom: PackageList;
+  /**
+   * When the advisories were last brought up to date (null before they first were). Newer advisories are
+   * matched once they are. An RFC 3339 time.
+   */
+  advisories_updated_at: string | null;
+  items: Vulnerability[];
+  next_cursor: string | null;
+}
+
+/**
+ * The list of packages the deployment's build found in its image.
+ */
+export interface PackageList {
+  /**
+   * partial: something was not read (its notes say what); unavailable: no list was made (its reason says
+   * why).
+   */
+  state: "complete" | "partial" | "unavailable";
+  /**
+   * Why no list was made: not_built, the deployment has no image yet (it is building, or its build failed);
+   * not_scanned, it was built before packages were listed; not_reported, its build listed none; not_read, its
+   * build's list could not be read. Deploying again makes one.
+   */
+  reason: "not_built" | "not_scanned" | "not_reported" | "not_read" | null;
+  packages: number;
+  /**
+   * The image's operating system, as it names itself.
+   */
+  os: string | null;
+  notes: string[];
+  /**
+   * An RFC 3339 time.
+   */
+  scanned_at: string | null;
+}
+
+/**
+ * A package of the deployment's image that a published advisory affects.
+ */
+export interface Vulnerability {
+  id: string;
+  advisory: VulnerabilityAdvisory;
+  package: VulnerabilityPackage;
+  /**
+   * The lowest version that fixes it (null when none is known).
+   */
+  fixed_in: string | null;
+  /**
+   * An operating system package of the runtime image the build's template (node, deno, functions, binary)
+   * builds on: Impulse moves that image on, and a deployment after it picks up the fix.
+   */
+  platform_managed: boolean;
+  /**
+   * Whether it raises the service's vulnerability alert: a malicious package; an application package with a
+   * known fix, or rated critical or high; an operating system package of an image you chose (a Dockerfile's
+   * or an image source's) with a known fix that its distribution ships.
+   */
+  alerts: boolean;
+  /**
+   * An RFC 3339 time.
+   */
+  found_at: string;
+}
+
+export interface VulnerabilityAdvisory {
+  id: string;
+  /**
+   * Its other IDs (a CVE's, for one).
+   */
+  aliases: string[];
+  summary: string;
+  /**
+   * As the advisory rates it, or by its CVSS v3 base score; unknown when it has neither.
+   */
+  severity: "critical" | "high" | "medium" | "low" | "unknown";
+  /**
+   * The CVSS v3 base score its severity came from.
+   */
+  score: number | null;
+  /**
+   * The package is reported as malicious: remove it.
+   */
+  malicious: boolean;
+  /**
+   * An RFC 3339 time.
+   */
+  published_at: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  modified_at: string;
+  /**
+   * Where to read it.
+   */
+  url: string;
+}
+
+export interface VulnerabilityPackage {
+  /**
+   * npm, Go, or an operating system's release (Debian:13, Alpine:v3.20).
+   */
+  ecosystem: string;
+  /**
+   * Its name (an operating system's package by its source package's).
+   */
+  name: string;
+  version: string;
+  /**
+   * Where the image holds it (a lockfile, a package.json, a package database, an executable).
+   */
+  paths: string[];
+}
+
+export interface SearchTracesResponse {
+  items: TraceSummary[];
+  next_cursor: string | null;
+}
+
+export interface TraceSummary {
+  trace_id: string;
+  /**
+   * The root span's name: the earliest span with no parent, or whose parent is in another process. Until one
+   * has come (complete is false), the earliest span's.
+   */
+  root_name: string;
+  /**
+   * What made the root span: a service's name, or a job run's ID.
+   */
+  workload: string;
+  /**
+   * An RFC 3339 time.
+   */
+  start_time: string;
+  /**
+   * From the first span's start to the last span's end.
+   */
+  duration_ms: number;
+  span_count: number;
+  /**
+   * The trace units its spans took of their days' (a span of up to 2 KiB as kept is one).
+   */
+  units: number;
+  /**
+   * error: a span's status is an error.
+   */
+  status: "ok" | "error";
+  /**
+   * Whether its root span has come.
+   */
+  complete: boolean;
+  /**
+   * Whether spans were left out or cut: to a span's bounds, past the 2,000 spans a trace keeps, or past the
+   * day's trace units.
+   */
+  truncated: boolean;
+  /**
+   * When Impulse first took one of its spans: the order traces are listed in, and what since filters. An RFC
+   * 3339 time.
+   */
+  first_seen_at: string;
+}
+
+/**
+ * A trace's summary, and its spans by start.
+ */
+export interface Trace {
+  trace_id: string;
+  /**
+   * The root span's name: the earliest span with no parent, or whose parent is in another process. Until one
+   * has come (complete is false), the earliest span's.
+   */
+  root_name: string;
+  /**
+   * What made the root span: a service's name, or a job run's ID.
+   */
+  workload: string;
+  /**
+   * An RFC 3339 time.
+   */
+  start_time: string;
+  /**
+   * From the first span's start to the last span's end.
+   */
+  duration_ms: number;
+  span_count: number;
+  /**
+   * The trace units its spans took of their days' (a span of up to 2 KiB as kept is one).
+   */
+  units: number;
+  /**
+   * error: a span's status is an error.
+   */
+  status: "ok" | "error";
+  /**
+   * Whether its root span has come.
+   */
+  complete: boolean;
+  /**
+   * Whether spans were left out or cut: to a span's bounds, past the 2,000 spans a trace keeps, or past the
+   * day's trace units.
+   */
+  truncated: boolean;
+  /**
+   * When Impulse first took one of its spans: the order traces are listed in, and what since filters. An RFC
+   * 3339 time.
+   */
+  first_seen_at: string;
+  spans: Span[];
+}
+
+/**
+ * A span, as the workload that made it sent it (every string in it is the workload's), or the gateway's own
+ * span of a request to a service (origin gateway): named by its method, with the request's method, scheme,
+ * path (never its query), host, protocol and status, and a wake span beneath it when the request waited for
+ * its service to start.
+ */
+export interface Span {
+  span_id: string;
+  /**
+   * Null for a span with no parent.
+   */
+  parent_span_id: string | null;
+  name: string;
+  kind: "unspecified" | "internal" | "server" | "client" | "producer" | "consumer";
+  /**
+   * An RFC 3339 time.
+   */
+  start_time: string;
+  duration_ms: number;
+  status: "unset" | "ok" | "error";
+  status_message: string;
+  /**
+   * What made it: a service's name, or a job run's ID.
+   */
+  workload: string;
+  /**
+   * The service's deployment that made it ("" for a job run's).
+   */
+  deployment_id: string;
+  /**
+   * Who made it: the workload, or the gateway in front of the service (its workload is then the service the
+   * request was for).
+   */
+  origin: "workload" | "gateway";
+  attributes: SpanAttributes;
+  events: SpanEventsItem[];
+  links: SpanLinksItem[];
+}
+
+/**
+ * Attributes by key: a string, boolean, integer or number; an array of values; an object of attributes; bytes
+ * in base64. A number JSON cannot write (NaN, an infinity) is the string NaN, Infinity or -Infinity.
+ */
+export type SpanAttributes = Record<string, unknown>;
+
+export interface SpanEventsItem {
+  /**
+   * An RFC 3339 time.
+   */
+  time: string;
+  name: string;
+  attributes: SpanAttributes;
+}
+
+export interface SpanLinksItem {
+  trace_id: string;
+  span_id: string;
+  attributes: SpanAttributes;
+}
+
+/**
+ * OpenTelemetry's JSON encoding of a TracesData (OTLP), IDs in hex.
+ */
+export interface OtlpTracesData {
+  resourceSpans: Record<string, unknown>[];
+}
+
+export interface Tracing {
+  /**
+   * Whether the environment keeps its workloads' spans, and the gateway's spans of requests to its services
+   * (seven days).
+   */
+  enabled: boolean;
+  /**
+   * Whether pull requests' previews are traced too (off until turned on).
+   */
+  previews: boolean;
+  /**
+   * The share of traces kept: of requests to its services, and of those workloads start themselves, as each
+   * is told at its start.
+   */
+  sample_ratio: number;
+  /**
+   * The collector the environment's kept spans are also sent to (null: none).
+   */
+  export: TraceExport | null;
+  state: TracingState;
+}
+
+export interface TraceExport {
+  /**
+   * The collector's traces URL the spans are sent to.
+   */
+  endpoint: string;
+  headers: TraceExportHeader[];
+  state: TraceExportState;
+}
+
+export interface TraceExportHeader {
+  /**
+   * The header, as Authorization.
+   */
+  name: string;
+  /**
+   * The environment secret (scope environment: a workload's own of the same name does not count) whose value
+   * the header is sent with: cloaked to the endpoint's host, with this header among its headers. It is
+   * checked again at every delivery; one no longer cloaked so stops the export.
+   */
+  secret: string;
+}
+
+export interface TraceExportState {
+  /**
+   * retrying: the last request failed in a way that may pass (no answer, 408, 429 or 5xx): it is sent again
+   * from retry_at, waiting from 5 seconds to 5 minutes (longer if the collector's Retry-After asks), spans
+   * kept more than an hour ago left out. stopped: the collector answered another status (or a header's secret
+   * is no longer cloaked to it, or no longer opens): nothing is sent until the export is set again.
+   */
+  status: "delivering" | "retrying" | "stopped";
+  /**
+   * When the collector last took a batch. An RFC 3339 time.
+   */
+  last_delivered_at: string | null;
+  last_failure: TraceExportStateLastFailure | null;
+  /**
+   * While retrying: when it is sent again. An RFC 3339 time.
+   */
+  retry_at: string | null;
+  /**
+   * The spans the collector took today (UTC), and their trace units.
+   */
+  delivered_today: TraceExportStateDeliveredToday;
+  /**
+   * The spans not sent today (UTC), and their units: kept more than an hour before they could be sent, or too
+   * large for the collector to take in a request of their own.
+   */
+  dropped_today: TraceExportStateDroppedToday;
+}
+
+export interface TraceExportStateLastFailure {
+  /**
+   * An RFC 3339 time.
+   */
+  at: string;
+  /**
+   * http: the collector answered `status` (null: no valid HTTP status), as a 413 for spans too large even
+   * alone (passed, the export delivering still); timeout, unreachable, tls: no answer came (none in time, no
+   * connection to a public address, no certificate trusted for its name); secret: a header's secret is no
+   * longer one the export may send.
+   */
+  reason: "http" | "timeout" | "unreachable" | "tls" | "secret";
+  /**
+   * The collector's HTTP status, for reason http.
+   */
+  status: number | null;
+}
+
+/**
+ * The spans the collector took today (UTC), and their trace units.
+ */
+export interface TraceExportStateDeliveredToday {
+  spans: number;
+  units: number;
+}
+
+/**
+ * The spans not sent today (UTC), and their units: kept more than an hour before they could be sent, or too
+ * large for the collector to take in a request of their own.
+ */
+export interface TraceExportStateDroppedToday {
+  spans: number;
+  units: number;
+}
+
+export interface TracingState {
+  /**
+   * paused: the day's trace units are spent, and spans are not kept until resets_at.
+   */
+  status: "on" | "off" | "paused";
+  /**
+   * The share of requests to its services traced now: sample_ratio, lowered while the recent rate would spend
+   * the rest of the day's units before resets_at; 0 while tracing is off or paused (while paused, a failed
+   * request is still traced, from the last tenth of the units).
+   */
+  effective_sample_ratio: number;
+  /**
+   * Trace units kept today (UTC).
+   */
+  units_kept: number;
+  /**
+   * The plan's trace units a day (null: no limit). Sampled spans may take nine tenths of them, no more in a
+   * minute than an hour's worth of what is left of the day; the last tenth is kept for the gateway's spans of
+   * failed requests it did not sample.
+   */
+  units_limit: number | null;
+  /**
+   * When the day's units start again. An RFC 3339 time.
+   */
+  resets_at: string;
+  /**
+   * Running instances that started while tracing was off: their spans are kept from their next start.
+   */
+  awaiting_restart: number;
+}
+
+export interface TracingChange {
+  /**
+   * Omitted: as it is.
+   */
+  enabled?: boolean;
+  /**
+   * Omitted: the ratio as it is.
+   */
+  sample_ratio?: number;
+  /**
+   * Pull requests' previews traced too. Omitted: as it is.
+   */
+  previews?: boolean;
+  /**
+   * Omitted: the export as it is; null: none.
+   */
+  export?: TraceExportChange | null;
+}
+
+export interface TraceExportChange {
+  /**
+   * The collector's OTLP/HTTP endpoint, https on port 443: its base (`https://api.example.com`, sent to
+   * `/v1/traces`) or its traces URL (ending in `/v1/traces`); a host name under a public top-level domain,
+   * never an address; no user, query or fragment. Spans go as OTLP protobuf, gzip, up to 1,000 in a request
+   * (more when one trace's spans were kept together).
+   */
+  endpoint: string;
+  /**
+   * The request headers the collector needs (its API key), each named once, none the export sets itself
+   * (Content-Type, Content-Encoding) or one that frames or routes a request; their values 16 KiB in all.
+   */
+  headers?: TraceExportHeader[];
+}
+
 export interface ListAuditEventsResponse {
   items: AuditEvent[];
   next_cursor: string | null;
 }
 
 /**
- * One change in the environment, or a known key's refusal. A request taken whose work goes on (outcome
- * allowed) names its operation, and that operation's end is a second event: the same action, request ID and
- * operation, by system, succeeded or failed with its reason. A command's end is sandbox.exec.end. A key's
- * refusals of one action are one event a minute. Events are kept 90 days, and go with the environment's
- * purge.
+ * One change in the environment, or a known key's or sandbox access token's refusal (an E2B-compatible call's
+ * too). A request taken whose work goes on (outcome allowed) names its operation, and that operation's end is
+ * a second event: the same action, request ID and operation, by system, succeeded or failed with its reason.
+ * A command's end is sandbox.exec.end. A key's or token's refusals of one action are one event a minute.
+ * Events are kept 90 days, and go with the environment's purge.
  *
  * Actions. By a key or a sandbox's access token: upload.create; service.create, service.update,
- * service.delete, service.restart, service.source.set; deployment.create (a git push's too),
- * deployment.activate; env.set, env.unset; github.install_link.create, github.installation.bind (confirmed in
- * the installer's browser, through the key's link; refused, installation_not_yours),
+ * service.delete, service.restart, service.source.set, service.preview_destroy; deployment.create (a git
+ * push's too), deployment.activate; env.set, env.unset; github.install_link.create, github.installation.bind
+ * (confirmed in the installer's browser, through the key's link; refused, installation_not_yours),
  * github.installation.unbind; sandbox.create, sandbox.destroy, sandbox.suspend, sandbox.resume,
  * sandbox.extend, sandbox.act_as.replace, sandbox.act_as.drop, sandbox.exec, sandbox.exec.signal,
  * sandbox.files.write, sandbox.files.delete, sandbox.files.mkdir, sandbox.files.rename, sandbox.port.expose,
  * sandbox.port.unexpose, sandbox.port.rotate_token, sandbox.envd_token; template.build, template.delete;
  * job.create, job.update, job.delete, job.version.create, job.run, job.run.cancel; schedule.create,
- * schedule.update, schedule.delete; firewall_policy.create, firewall_policy.replace, firewall_policy.delete.
- * Refused, also sandbox.exec.input and sandbox.exec.resize. By the platform: environment.provision,
- * environment.change_policy, environment.suspend, environment.unsuspend, environment.terminate,
- * environment.restore, environment.reconcile, key.create, key.revoke, binding.put, binding.delete. By
- * support: env.set, env.unset, upload.create, service.create, service.delete, environment.create,
- * deployment.create, deployment.activate, instance.create, instance.start, instance.stop, instance.suspend,
- * instance.resume, instance.destroy. By the system: each operation's end, sandbox.exec.end,
- * deployment.activated, deployment.rolled_back, sandbox.expire, deployment.create (a GitHub push's, on its
- * delivery), github.installation.unbind (its installation deleted on GitHub).
+ * schedule.update, schedule.delete; firewall_policy.create, firewall_policy.replace, firewall_policy.delete;
+ * domain.add, domain.update, domain.remove, domain.check; tracing.update; alert.webhook_add,
+ * alert.webhook_change, alert.webhook_remove, alert.webhook_verify (a challenge not echoed, failed),
+ * alert.webhook_rotate, alert.webhook_activate_secret, alert.webhook_test. Refused, also sandbox.exec.input
+ * and sandbox.exec.resize. By the platform: environment.provision, environment.change_policy,
+ * environment.suspend, environment.unsuspend, environment.terminate, environment.restore,
+ * environment.reconcile, key.create, key.revoke, binding.put, binding.delete. By support: env.set, env.unset,
+ * upload.create, service.create, service.delete, environment.create, deployment.create, deployment.activate,
+ * instance.create, instance.start, instance.stop, instance.suspend, instance.resume, instance.destroy,
+ * restriction.apply and restriction.lift (the restriction's ID; GET /environment shows those in force, with
+ * their notice). By the system: each operation's end, sandbox.exec.end, deployment.activated,
+ * deployment.rolled_back (a platform update's too, its reason the copy's), sandbox.expire, deployment.create
+ * (a GitHub push's, on its delivery; a platform update's, reason_code platform_update), deployment.activate
+ * (a platform update's return to the deployment it copied, reason_code platform_update), sandbox.restart (a
+ * security update that cannot wait: the sandbox booted again from its files, reason_code platform_update),
+ * github.installation.unbind (its installation deleted on GitHub), service.preview_made and
+ * service.preview_removed (a pull request's preview), restriction.lift (a restriction past its expiry).
  */
 export interface AuditEvent {
   /**
@@ -1922,7 +2990,8 @@ export interface AuditEvent {
    */
   operation_id: string | null;
   /**
-   * Why it failed, was refused or happened: permission, key_revoked, key_expired, nonzero_exit, ttl, …
+   * Why it failed, was refused or happened: permission, key_revoked, key_expired, signature_expired (an
+   * upload URL used past its expiry), nonzero_exit, ttl, …
    */
   reason_code: string | null;
 }
@@ -1933,7 +3002,7 @@ export interface Problem {
   status: number;
   detail?: string;
   instance?: string;
-  code: "invalid_request" | "invalid_params" | "unsupported_media_type" | "payload_too_large" | "unauthenticated" | "permission_denied" | "source_denied" | "resource_not_found" | "name_conflict" | "precondition_failed" | "idempotency_conflict" | "idempotency_key_required" | "lifecycle_conflict" | "environment_suspended" | "capability_unavailable" | "quota_exceeded" | "rate_limited" | "build_failed" | "deploy_unhealthy" | "rolled_back" | "sandbox_expired" | "exec_timeout" | "act_as_refused" | "secret_already_issued" | "internal_error" | "service_unavailable";
+  code: "invalid_request" | "invalid_params" | "unsupported_media_type" | "payload_too_large" | "unauthenticated" | "permission_denied" | "source_denied" | "resource_not_found" | "name_conflict" | "precondition_failed" | "idempotency_conflict" | "idempotency_key_required" | "lifecycle_conflict" | "environment_suspended" | "capability_unavailable" | "quota_exceeded" | "rate_limited" | "build_failed" | "deploy_unhealthy" | "rolled_back" | "sandbox_expired" | "exec_timeout" | "act_as_refused" | "secret_already_issued" | "internal_error" | "service_unavailable" | "preview_managed" | "cursor_expired" | "webhook_unverified";
   request_id?: string;
   retryable?: boolean;
   retry_after?: number | null;
@@ -2640,7 +3709,7 @@ export class Api {
   }
 
   /**
-   * Expose a guest port at https://{port}-{sandbox}.sbx.impulse.run, token-gated unless public.
+   * Expose a guest port at https://{port}-{sandbox}.{region}.sbx.impulse.run, token-gated unless public.
    *
    * Exposes one of the sandbox's guest ports through the region's gateways, or changes whether an exposed one
    * is public. A private port answers only requests that carry its access token in the Impulse-Preview-Token
@@ -2781,6 +3850,70 @@ export class Api {
   }
 
   /**
+   * List the environment's custom domains.
+   *
+   * Needs `compute:read`.
+   */
+  listDomains(query?: { cursor?: string; limit?: number; service?: string }, options?: RequestOptions): Promise<DomainPage> {
+    return this.transport.request({ operation: "listDomains", method: "GET", path: `/domains`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<DomainPage>;
+  }
+
+  /**
+   * Add a custom domain.
+   *
+   * The domain is pending, with the two records to add at the name's DNS: a CNAME to the environment's
+   * target, and a TXT record proving the name is yours (keep it: renewals check it). It is checked at once,
+   * then on a back-off, and verified once both are seen and its CAA records allow the platform's authority.
+   * Anyone can add any name; the first environment whose own TXT value is seen holds it.
+   *
+   * Needs `compute:manage`.
+   */
+  addDomain(body: DomainCreate, options?: RequestOptions): Promise<Domain> {
+    return this.transport.request({ operation: "addDomain", method: "POST", path: `/domains`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Domain>;
+  }
+
+  /**
+   * Get a custom domain, with its records as last seen.
+   *
+   * Needs `compute:read`.
+   */
+  getDomain(domain: string, options?: RequestOptions): Promise<Domain> {
+    return this.transport.request({ operation: "getDomain", method: "GET", path: `/domains/${encodeURIComponent(String(domain))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Domain>;
+  }
+
+  /**
+   * Name another service for a domain (or none). Its records and certificate stay as they are.
+   *
+   * Send its `revision` as `If-Match` to change it only as you read it.
+   *
+   * Needs `compute:manage`.
+   */
+  updateDomain(domain: string, body: DomainUpdate, options?: RequestOptions & { ifMatch?: string }): Promise<Domain> {
+    return this.transport.request({ operation: "updateDomain", method: "PATCH", path: `/domains/${encodeURIComponent(String(domain))}`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: { "If-Match": options?.ifMatch } }, options) as Promise<Domain>;
+  }
+
+  /**
+   * Remove a custom domain. Its name is held no longer; adding it again needs no change to its records.
+   *
+   * Needs `compute:manage`.
+   */
+  removeDomain(domain: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "removeDomain", method: "DELETE", path: `/domains/${encodeURIComponent(String(domain))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Check a domain's records now, and start its automatic checks again.
+   *
+   * Answers with the domain as just checked; its lookups take a few seconds at most. A few checks a minute
+   * per domain.
+   *
+   * Needs `compute:manage`.
+   */
+  checkDomain(domain: string, options?: RequestOptions): Promise<Domain> {
+    return this.transport.request({ operation: "checkDomain", method: "POST", path: `/domains/${encodeURIComponent(String(domain))}/check`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<Domain>;
+  }
+
+  /**
    * List firewall policies.
    *
    * Needs `compute:read`.
@@ -2844,6 +3977,145 @@ export class Api {
   }
 
   /**
+   * The environment's alerts, newest first, with its feed's head.
+   *
+   * An alert is opened when a budget passes 80% or 100% of the plan's, tracing pauses for the day, the disk
+   * passes 80% or 100% of the plan's, a service is held at the plan's capacity, a wake or a background run is
+   * refused at it, a custom domain needs attention, or a service runs packages with known vulnerabilities; it
+   * changes as its level or threshold moves (or a vulnerability alert's advisories do), and resolves with a
+   * reason. Take this snapshot, then follow GET /alert-events from its feed_cursor: nothing is missed.
+   *
+   * Needs `compute:read`.
+   */
+  listAlerts(query?: { state?: "open" | "resolved"; cursor?: string; limit?: number }, options?: RequestOptions): Promise<AlertPage> {
+    return this.transport.request({ operation: "listAlerts", method: "GET", path: `/alerts`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<AlertPage>;
+  }
+
+  /**
+   * One alert, at its latest revision.
+   *
+   * Needs `compute:read`.
+   */
+  getAlert(alert: string, options?: RequestOptions): Promise<Alert> {
+    return this.transport.request({ operation: "getAlert", method: "GET", path: `/alerts/${encodeURIComponent(String(alert))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Alert>;
+  }
+
+  /**
+   * The environment's alert events, oldest first, after a cursor.
+   *
+   * Each alert's every revision is an event (alert.opened, alert.changed, alert.resolved), in the order they
+   * were recorded; a feed.gap event says the day's events passed what the feed keeps: it records nothing more
+   * until its gap.resumes_at (the next UTC day), when a reader reads GET /alerts again. With no cursor, the
+   * feed starts at its head. Follow next_cursor: a cursor the feed no longer keeps answers 410
+   * cursor_expired. Events are kept 30 days; each carries its alert's revision, for a reader to order by.
+   *
+   * Needs `compute:read`.
+   */
+  listAlertEvents(query?: { after?: string; limit?: number }, options?: RequestOptions): Promise<AlertEventPage> {
+    return this.transport.request({ operation: "listAlertEvents", method: "GET", path: `/alert-events`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<AlertEventPage>;
+  }
+
+  /**
+   * The environment's alert webhooks, oldest first.
+   *
+   * A key with compute:read sees each URL's scheme and host; one with compute:manage, the whole URL.
+   *
+   * Needs `compute:read`.
+   */
+  listAlertWebhooks(options?: RequestOptions): Promise<AlertWebhookList> {
+    return this.transport.request({ operation: "listAlertWebhooks", method: "GET", path: `/alerts/webhooks`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<AlertWebhookList>;
+  }
+
+  /**
+   * Add a webhook for the environment's alerts (up to 5, each URL once).
+   *
+   * It is made waiting for its verification and answered with its signing secret, shown this once (a retry of
+   * the request answers secret_already_issued). Verify it with POST /alerts/webhooks/{webhook}/verify: until
+   * its receiver echoes the challenge it receives nothing else. Events from its making are kept for it and
+   * delivered once it is active, within the day; one never verified is removed after a day. Every delivery is
+   * signed as Standard Webhooks sign (webhook-id, webhook-timestamp, webhook-signature), afresh at each
+   * attempt: verify the signature, and never allowlist the addresses deliveries come from, which every
+   * environment's share.
+   *
+   * Needs `compute:manage`.
+   */
+  addAlertWebhook(body: AlertWebhookCreate, options?: RequestOptions): Promise<AlertWebhook> {
+    return this.transport.request({ operation: "addAlertWebhook", method: "POST", path: `/alerts/webhooks`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<AlertWebhook>;
+  }
+
+  /**
+   * Change a webhook's URL or filter, or pause or resume it.
+   *
+   * A changed URL is verified again (POST .../verify) before it replaces the old one, which is served
+   * meanwhile; a webhook never verified takes it at once, and its own URL cancels a change waiting. Resuming
+   * sends what waits, from its oldest delivery still within the day. Send its revision as If-Match to change
+   * it only as you read it.
+   *
+   * Needs `compute:manage`.
+   */
+  updateAlertWebhook(webhook: string, body: AlertWebhookUpdate, options?: RequestOptions & { ifMatch?: string }): Promise<AlertWebhook> {
+    return this.transport.request({ operation: "updateAlertWebhook", method: "PATCH", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: { "If-Match": options?.ifMatch } }, options) as Promise<AlertWebhook>;
+  }
+
+  /**
+   * Remove a webhook, its secrets and what waits for it.
+   *
+   * Needs `compute:manage`.
+   */
+  removeAlertWebhook(webhook: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "removeAlertWebhook", method: "DELETE", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Send the webhook a signed challenge; echoed, its URL (or its changed one) is verified and it is active.
+   *
+   * The receiver is sent {"type": "webhook.challenge", "challenge": "...", "webhook": "whk_..."}, signed like
+   * every delivery, and answers 200, application/json, with {"challenge": "the same value"}. One not echoed
+   * answers 422 webhook_unverified, saying coarsely why, and records nothing. Challenges and tests take
+   * turns: one at a time and 6 a minute an environment (429 rate_limited past them). A webhook its owner
+   * paused stays paused once verified.
+   *
+   * Needs `compute:manage`.
+   */
+  verifyAlertWebhook(webhook: string, options?: RequestOptions): Promise<AlertWebhook> {
+    return this.transport.request({ operation: "verifyAlertWebhook", method: "POST", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}/verify`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<AlertWebhook>;
+  }
+
+  /**
+   * Stage a new signing secret, shown this once; both secrets sign each delivery until it is activated.
+   *
+   * Give the receiver the new secret, then activate it (POST .../activate-secret); seven days on it is
+   * activated on its own. A retry of the request answers secret_already_issued; rotating again replaces a
+   * secret staged.
+   *
+   * Needs `compute:manage`.
+   */
+  rotateAlertWebhook(webhook: string, options?: RequestOptions): Promise<AlertWebhook> {
+    return this.transport.request({ operation: "rotateAlertWebhook", method: "POST", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}/rotate`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<AlertWebhook>;
+  }
+
+  /**
+   * Make the staged secret the webhook's own; the old one signs nothing more.
+   *
+   * Needs `compute:manage`.
+   */
+  activateAlertWebhookSecret(webhook: string, options?: RequestOptions): Promise<AlertWebhook> {
+    return this.transport.request({ operation: "activateAlertWebhookSecret", method: "POST", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}/activate-secret`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<AlertWebhook>;
+  }
+
+  /**
+   * Send a verified webhook a signed test event (webhook.test), outside the feed.
+   *
+   * Sent to its verified URL, under the challenges' turns and budget. A retry of the request is answered the
+   * first's outcome, and sends nothing.
+   *
+   * Needs `compute:manage`.
+   */
+  testAlertWebhook(webhook: string, options?: RequestOptions): Promise<AlertWebhookTest> {
+    return this.transport.request({ operation: "testAlertWebhook", method: "POST", path: `/alerts/webhooks/${encodeURIComponent(String(webhook))}/test`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<AlertWebhookTest>;
+  }
+
+  /**
    * How this service is deployed from git (Impulse remote or connected GitHub repo), its deploy branch and
    * root.
    *
@@ -2900,6 +4172,112 @@ export class Api {
    */
   listGithubRepositories(query?: { cursor?: string; limit?: number }, options?: RequestOptions): Promise<ListGithubRepositoriesResponse> {
     return this.transport.request({ operation: "listGithubRepositories", method: "GET", path: `/github/repositories`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListGithubRepositoriesResponse>;
+  }
+
+  /**
+   * Preview deployments for open pull requests on the connected GitHub repository.
+   *
+   * The service's previews of its repository's open pull requests, by number: each judged, or with a preview
+   * made. Turned on with the source's previews.
+   *
+   * Needs `compute:read`.
+   */
+  listPreviewDeployments(service: string, query?: { cursor?: string; limit?: number }, options?: RequestOptions): Promise<PreviewPage> {
+    return this.transport.request({ operation: "listPreviewDeployments", method: "GET", path: `/services/${encodeURIComponent(String(service))}/previews`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<PreviewPage>;
+  }
+
+  /**
+   * Destroy a preview before its pull request closes.
+   *
+   * Removes the preview until the pull request's next push, which makes it again. 404 when the pull request
+   * has no preview made.
+   *
+   * Needs `compute:deploy`.
+   */
+  destroyPreviewDeployment(service: string, pullRequest: number, options?: RequestOptions): Promise<Operation> {
+    return this.transport.request({ operation: "destroyPreviewDeployment", method: "DELETE", path: `/services/${encodeURIComponent(String(service))}/previews/${encodeURIComponent(String(pullRequest))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "operation", headers: undefined }, options) as Promise<Operation>;
+  }
+
+  /**
+   * The known vulnerabilities in the packages a service's deployment runs, newest first.
+   *
+   * Each build lists the packages of the image it made (its SBOM): the operating system's (Debian, Alpine),
+   * the npm packages installed or locked (package-lock, pnpm, yarn and Deno lockfiles), and the Go modules of
+   * Go executables. Each package is matched against published advisories (OSV, which carries GitHub's, Go's,
+   * Debian's and Alpine's) when the build ends and again whenever a new or changed advisory names it; each
+   * match is one item. With no deployment named, the deployment the service runs is read. An empty list is as
+   * good as its sbom.state (a partial SBOM's notes say what was not read; unavailable: nothing was) and its
+   * advisories_updated_at. A cursor pages within the deployment its first page read. A service whose
+   * vulnerabilities alert raises the vulnerability alert (GET /alerts).
+   *
+   * Needs `compute:read`.
+   */
+  listServiceVulnerabilities(service: string, query?: { deployment?: string; cursor?: string; limit?: number }, options?: RequestOptions): Promise<VulnerabilityPage> {
+    return this.transport.request({ operation: "listServiceVulnerabilities", method: "GET", path: `/services/${encodeURIComponent(String(service))}/vulnerabilities`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<VulnerabilityPage>;
+  }
+
+  /**
+   * Search the environment's traces of the last seven days, newest first.
+   *
+   * Traces' summaries, newest first by when Impulse first took one of their spans. Workloads send
+   * OpenTelemetry spans (OTLP over HTTP) to their host, as the variables Impulse sets at their start tell
+   * them; traces are kept seven days. A filter that matches few traces may answer a page shorter than
+   * `limit`, even an empty one, with a `next_cursor` to go on from where it stopped: the list ends at a page
+   * whose `next_cursor` is null.
+   *
+   * Needs `compute:read`.
+   */
+  searchTraces(query?: { workload?: string; since?: string; min_duration_ms?: number; status?: "ok" | "error"; cursor?: string; limit?: number }, options?: RequestOptions): Promise<SearchTracesResponse> {
+    return this.transport.request({ operation: "searchTraces", method: "GET", path: `/traces`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<SearchTracesResponse>;
+  }
+
+  /**
+   * One trace with its spans.
+   *
+   * The trace's summary and its spans, by start: at most 2,000 spans and 8 MiB of span data, past 131,072
+   * attribute values (each element of an array or a list counted) the rest of the spans without their
+   * attributes, events and links; `truncated` when spans were left out or cut as they were kept or as they
+   * are read here. With `format=otlp`, the spans as OpenTelemetry's JSON (a `TracesData`, every resource and
+   * scope as it was kept), for tools that read it; the header `Impulse-Trace-Truncated` then says whether
+   * spans were left out. Only this environment's spans are read: another environment's spans of the same
+   * trace ID are never among them.
+   *
+   * Needs `compute:read`.
+   */
+  getTrace(traceId: string, query?: { format?: "otlp" }, options?: RequestOptions): Promise<Trace | OtlpTracesData> {
+    return this.transport.request({ operation: "getTrace", method: "GET", path: `/traces/${encodeURIComponent(String(traceId))}`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Trace | OtlpTracesData>;
+  }
+
+  /**
+   * Whether the environment keeps its workloads' traces, at what sample ratio, where it exports them, and
+   * today's use.
+   *
+   * Needs `compute:read`.
+   */
+  getTracing(options?: RequestOptions): Promise<Tracing> {
+    return this.transport.request({ operation: "getTracing", method: "GET", path: `/observability/tracing`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Tracing>;
+  }
+
+  /**
+   * Turn tracing on or off, set its sample ratio, or export its traces to a collector of the customer's own.
+   *
+   * Each member left out is as it is. Off stops keeping running workloads' spans at once. On, or a new ratio,
+   * reaches each workload as it next starts (a restart or a deployment): `state.awaiting_restart` counts the
+   * running instances that started while tracing was off. An export sends every span kept from then on to the
+   * collector, as it is kept (redacted, within the day's units), within a minute or so, at least once (a
+   * batch may be sent again after the export is set again mid-request, or the server restarts). Set, it is
+   * sent a test export of no spans with its headers, and refused (`invalid_params` at `export.endpoint`:
+   * `unreachable`, or `refused` with the collector's status; `too_large` at `export.headers`) unless the
+   * collector takes it; an environment's exports are tested at most 6 times in a clock minute, and a test
+   * while another is under way may be refused (`rate_limited`). A 413 halves a batch, and later batches are
+   * no larger until the export is set again. Set again (after a stop, or to change it), it sends again from
+   * where it stopped, up to an hour back; null removes it. A suspended environment can turn tracing off and
+   * remove its export, neither turn tracing on nor set an export.
+   *
+   * Needs `compute:manage`.
+   */
+  setTracing(body: TracingChange, options?: RequestOptions): Promise<Tracing> {
+    return this.transport.request({ operation: "setTracing", method: "PUT", path: `/observability/tracing`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Tracing>;
   }
 
   /**

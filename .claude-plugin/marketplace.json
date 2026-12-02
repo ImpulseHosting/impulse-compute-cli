@@ -1,0 +1,16 @@
+{
+  "name": "impulse-compute",
+  "owner": {
+    "name": "Impulse Hosting",
+    "url": "https://github.com/ImpulseHosting"
+  },
+  "description": "ImpulseCompute for Claude Code: the impulse-compute skill and the CLI's MCP server.",
+  "plugins": [
+    {
+      "name": "impulse-compute",
+      "source": "./",
+      "description": "Deploy services, run jobs and use code sandboxes on ImpulseCompute: the impulse-compute skill, and the CLI's MCP server with the key the CLI's login saved.",
+      "category": "deployment"
+    }
+  ]
+}

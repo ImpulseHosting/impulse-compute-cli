@@ -118,11 +118,37 @@ __all__ = [
     "SetEnvVarRequestCloak",
     "ListBindingsResponse",
     "Binding",
+    "DomainPage",
+    "Domain",
+    "Alert",
+    "DomainServiceVariant1",
+    "DomainReasonVariant1",
+    "DomainRecordsItem",
+    "DomainCertificate",
+    "DomainRenewal",
+    "DomainRenewalReasonVariant1",
+    "DomainCreate",
+    "DomainUpdate",
     "ListFirewallPoliciesResponse",
     "FirewallPolicy",
     "FirewallPolicyWrite",
     "Usage",
     "UsageUsed",
+    "UsageDisk",
+    "TraceDay",
+    "TraceDayDroppedValue",
+    "UsageBudgetsItem",
+    "UsageEgress",
+    "AlertPage",
+    "AlertEventPage",
+    "AlertEvent",
+    "AlertEventEnvironment",
+    "AlertWebhookList",
+    "AlertWebhook",
+    "AlertWebhookSecretRotation",
+    "AlertWebhookCreate",
+    "AlertWebhookUpdate",
+    "AlertWebhookTest",
     "SourceConfig",
     "SourceConfigWrite",
     "SourceConfigWriteGitPush",
@@ -132,6 +158,31 @@ __all__ = [
     "ListGithubInstallationsResponseItemsItem",
     "ListGithubRepositoriesResponse",
     "ListGithubRepositoriesResponseItemsItem",
+    "PreviewPage",
+    "Preview",
+    "VulnerabilityPage",
+    "PackageList",
+    "Vulnerability",
+    "VulnerabilityAdvisory",
+    "VulnerabilityPackage",
+    "SearchTracesResponse",
+    "TraceSummary",
+    "Trace",
+    "Span",
+    "SpanAttributes",
+    "SpanEventsItem",
+    "SpanLinksItem",
+    "OtlpTracesData",
+    "Tracing",
+    "TraceExport",
+    "TraceExportHeader",
+    "TraceExportState",
+    "TraceExportStateLastFailure",
+    "TraceExportStateDeliveredToday",
+    "TraceExportStateDroppedToday",
+    "TracingState",
+    "TracingChange",
+    "TraceExportChange",
     "ListAuditEventsResponse",
     "AuditEvent",
     "Problem",
@@ -168,6 +219,11 @@ class Limits(TypedDict):
     sandbox_hours_month: NotRequired[float]
     build_minutes_month: NotRequired[float]
     max_sandbox_ttl: NotRequired[Duration]
+    #: The disk the environment may keep, in GiB: its memory snapshots and its images, as used.disk_gb counts
+    #: them. At or past it, new services, deployments, jobs, job versions, templates and sandboxes are refused
+    #: (429 quota_exceeded naming disk_gb) until disk is freed or the limit is raised; what exists keeps
+    #: working (services serve, sleep and wake, sandboxes pause and resume, rollbacks, restarts and runs go
+    #: on, and anything may be deleted).
     disk_gb: NotRequired[float]
     idle_suspend_minimum: NotRequired[Duration]
     #: Sandboxes the environment may create in any minute.
@@ -178,6 +234,8 @@ class Limits(TypedDict):
     sandboxes: NotRequired[int]
     #: Custom sandbox templates the environment may keep.
     templates: NotRequired[int]
+    #: Custom domains the environment may keep.
+    custom_domains: NotRequired[int]
     #: Schedules the environment's jobs may have, across them.
     schedules: NotRequired[int]
     #: A repository's stored size on the Impulse git remote.
@@ -186,6 +244,16 @@ class Limits(TypedDict):
     git_push_mb: NotRequired[int]
     #: Pushes to the Impulse git remote the environment may make in any hour.
     git_pushes_per_hour: NotRequired[int]
+    #: Trace units the environment may keep in a UTC day: a span of up to 2 KiB as stored is one.
+    trace_units_day: NotRequired[int]
+    #: Pull requests' previews the environment may keep open at once; they count toward no services.
+    previews: NotRequired[int]
+    #: The environment's egress allowance: what its workloads may send in a calendar month (UTC), in GB (a
+    #: billion bytes), before their outbound traffic is slowed. An egress pack raises it.
+    egress_gb_month: NotRequired[float]
+    #: Past the egress allowance, the rate the workloads' outbound traffic is slowed to, in megabits a second,
+    #: shared between them (each keeps at least 0.1), until the allowance is raised or the month ends.
+    egress_slowed_mbps: NotRequired[float]
     #: Whether services may stay always on (idle_suspend null).
     always_on_allowed: NotRequired[bool]
 
@@ -254,6 +322,7 @@ class Service(TypedDict):
     idle_suspend: NotRequired[Optional[str]]
     bindings: NotRequired[List[WorkloadBinding]]
     binding_rotation: NotRequired[Literal["roll", "notify"]]
+    #: The hostnames of the active custom domains serving it (a domain's state is at /domains?service=).
     custom_domains: NotRequired[List[str]]
     firewall_policy: NotRequired[str]
     #: A function service's functions, as its active deployment serves them (empty before its first deployment
@@ -263,6 +332,13 @@ class Service(TypedDict):
     #: verify_jwt is on, with no Impulse Auth binding to verify its callers by, refuses every caller); absent
     #: for other kinds.
     warnings: NotRequired[List[str]]
+    #: A pull request's preview alone: the name of the service it previews. A preview follows its service, and
+    #: the platform alone changes it: a change, a deployment, an activation, a restart, a schedule, a custom
+    #: domain or a variable scoped to its name is refused (409 preview_managed); DELETE
+    #: /services/{service}/previews/{pull_request} removes it.
+    preview_of: NotRequired[str]
+    #: A pull request's preview alone: its pull request's number.
+    pull_request: NotRequired[int]
     revision: str
     #: An RFC 3339 time.
     created_at: str
@@ -285,7 +361,7 @@ class ServiceHealthCheck(TypedDict):
     timeout_seconds: NotRequired[int]
 
 class Scaling(TypedDict):
-    """Concurrency autoscaling. min_instances 0 = scale to zero. Workers scale manually (min = max) at GA."""
+    """Concurrency autoscaling. min_instances 0 = scale to zero. Workers scale manually (min = max)."""
     #: Default: `1`
     min_instances: NotRequired[int]
     #: Default: `1`
@@ -321,6 +397,8 @@ class WorkloadBinding(TypedDict):
     stale: bool
     #: The prefix of its bucket the workload's keys reach (a per-workload storage binding's opt-in alone).
     prefix: NotRequired[str]
+    #: Marked for its pull requests' previews too (a service's opt-in alone; absent: unmarked).
+    previews: NotRequired[bool]
     #: The binding's variables the workload does not take from it: the workload's own variable of the name
     #: replaces them (a deployed service's as its current deployment has its variables, which its instances'
     #: next boots take; any other workload's as its variables are now), or an earlier binding that gives it
@@ -360,7 +438,12 @@ class ServiceCreate(TypedDict):
     #: firewall policy's pairs, so under an allowlist each binding also counts at a binding's most grants (16)
     #: against the names and address:port pairs one workload's policy takes (256); an open policy reaches them
     #: already, and none reaches nothing. A change of the service's policy also counts its deployments that
-    #: still run, or are on their way, with the bindings each uses.
+    #: still run, or are on their way, with the bindings each uses. A function service also gets its auth
+    #: binding's SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY as SUPABASE_PUBLISHABLE_KEY and
+    #: SUPABASE_SECRET_KEY, and each as SUPABASE_PUBLISHABLE_KEYS and SUPABASE_SECRET_KEYS ({"default":"KEY"},
+    #: the single-key variable's key), and its first database binding's URL as SUPABASE_DB_URL, each where no
+    #: variable of the name is set otherwise (its own, the environment's, a binding's), and while its
+    #: environment stays within what one workload takes.
     bindings: NotRequired[List[BindingRef]]
     #: How a binding's new credential (or its deletion) reaches the service. roll: a deployment of its own, a
     #: copy of its current one (its image, variables and settings as deployed, without canary steps), its
@@ -386,10 +469,10 @@ class BindingRef(TypedDict):
     named again.
     """
     binding: str
-    #: read_write: the binding's credential as it is. read_only is not available yet (refused). Default:
+    #: read_write: the binding's credential as it is. read_only is reserved, and refused. Default:
     #: `read_write`
     access: NotRequired[Literal["read_only", "read_write"]]
-    #: Postgres: limit to these schemas. Not available yet (refused).
+    #: Postgres: limit to these schemas. Reserved, and refused.
     schemas: NotRequired[List[str]]
     #: Not available (refused): name one prefix with prefix.
     prefixes: NotRequired[List[str]]
@@ -401,6 +484,9 @@ class BindingRef(TypedDict):
     #: names a prefix gets nothing from it (its credential would reach past the prefix) until the opt-in
     #: changes.
     prefix: NotRequired[str]
+    #: A service's alone: its pull requests' previews get the binding too. Unmarked, a preview has none of it.
+    #: Default: `false`
+    previews: NotRequired[bool]
 
 class ServiceUpdate(TypedDict):
     runtime: NotRequired[Runtime]
@@ -444,8 +530,11 @@ class Deployment(TypedDict):
     id: DeploymentId
     service: str
     state: Literal["queued", "building", "starting", "healthy", "canary", "active", "superseded", "rolled_back", "failed"]
-    #: binding_rotation is a binding's new credential (or its deletion) rolling the service.
-    trigger: NotRequired[Literal["api", "cli", "git_push", "github", "rollback", "schedule", "binding_rotation"]]
+    #: binding_rotation is a binding's new credential (or its deletion) rolling the service. platform is the
+    #: platform's update of the service's guest kernel: a copy of its active deployment (the same code,
+    #: variables and settings), rolled out as any deployment is (its health checks, its canary, its rollback
+    #: window), with nothing for the customer to do.
+    trigger: NotRequired[Literal["api", "cli", "git_push", "github", "rollback", "schedule", "binding_rotation", "platform"]]
     #: The share of the service's requests a canary takes, in percent; null unless the deployment is a canary.
     canary_weight: NotRequired[Optional[int]]
     git: NotRequired[Optional[DeploymentGit]]
@@ -456,12 +545,19 @@ class Deployment(TypedDict):
     #: `commit_not_found`, `root_not_found` (the service's root is not a directory in the commit), `too_large`
     #: (past the plan's upload size), `source_refused` (the repository's grant ended), `source_changed` (the
     #: service's source changed first), `rate_limited` (the plan's pushes in an hour are spent: a deployment
-    #: from git counts as one), `source_timed_out` or `source_failed`.
+    #: from git counts as one), `source_timed_out` or `source_failed`. A pull request's preview's deployment
+    #: that is `starting` may say `waiting_for_capacity`: the plan's awake capacity has no room for it
+    #: (previews yield to production, and together take at most half of it), so it waits for room instead of
+    #: failing, and starts once there is some. The code clears when it starts. One larger by itself than the
+    #: previews' half fails at once instead (`quota_exceeded`). A platform update's deployment (trigger
+    #: `platform`) put off on its way fails with `platform_update_put_off`: the service keeps running as it
+    #: was, and the update is made again later.
     reason_code: NotRequired[Optional[str]]
     #: The message the deployment was created with (for a deployment from git without one, the commit's
     #: subject).
     message: NotRequired[Optional[str]]
-    #: Why the deployment failed or was rolled back, in words (reason_code is the code).
+    #: Why the deployment failed or was rolled back, or why a preview's deployment waits for the plan's
+    #: capacity, in words (reason_code is the code).
     reason: NotRequired[Optional[str]]
     #: An RFC 3339 time.
     created_at: str
@@ -1180,6 +1276,10 @@ class EnvVar(TypedDict):
     value: NotRequired[Optional[str]]
     #: A cloaked secret's hosts and headers, and the placeholder its workloads hold.
     cloak: NotRequired[Optional[EnvVarCloak]]
+    #: Whether pull requests' previews get it: a plain variable always, a secret only when marked for
+    #: previews, and the @previews scope's always (over their service's and the environment's of the same
+    #: name).
+    previews: NotRequired[bool]
     #: An RFC 3339 time.
     updated_at: NotRequired[str]
 
@@ -1210,6 +1310,9 @@ class SetEnvVarRequest(TypedDict):
     cloak: NotRequired[Optional[SetEnvVarRequestCloak]]
     #: Default: `next_deploy`
     apply: NotRequired[Literal["next_deploy", "restart"]]
+    #: A secret alone: pull requests' previews get it too (off until marked). Omitted, a secret keeps its
+    #: mark. A plain variable reaches previews always.
+    previews: NotRequired[bool]
 
 class SetEnvVarRequestCloak(TypedDict):
     """Cloaked secret (requires secret=true). The workload sees only a placeholder; the host egress proxy puts
@@ -1259,6 +1362,118 @@ class Binding(TypedDict):
     #: An RFC 3339 time.
     updated_at: str
 
+class DomainPage(TypedDict):
+    items: List[Domain]
+    next_cursor: Optional[str]
+
+class Domain(TypedDict):
+    id: str
+    #: Lowercase, with no trailing dot; an international name as punycode.
+    hostname: str
+    #: Its open alerts (a renewal blocked or failing, a certificate near its end, its name claimed elsewhere).
+    #: Read views alone.
+    alerts: NotRequired[List[Alert]]
+    #: The service it serves (null for none).
+    service: Optional[DomainServiceVariant1]
+    #: pending: waiting for its records. issuing: verified, its certificate on its way. active: serving its
+    #: certificate. failed: no certificate, and none ordered until it is checked.
+    state: Literal["pending", "issuing", "active", "failed"]
+    #: Why it waits or failed (null when there's nothing to say).
+    reason: Optional[DomainReasonVariant1]
+    #: The records to add at the name's DNS, and whether its last check saw each.
+    records: List[DomainRecordsItem]
+    #: Its addresses are a recognized proxy's (Cloudflare).
+    proxied: bool
+    #: Its certificate (null until one is issued).
+    certificate: Optional[DomainCertificate]
+    #: An active domain's renewal (null otherwise).
+    renewal: Optional[DomainRenewal]
+    #: Send it as If-Match to change the domain only as you read it.
+    revision: str
+    #: An RFC 3339 time.
+    created_at: str
+    #: An RFC 3339 time.
+    updated_at: str
+    #: An RFC 3339 time.
+    checked_at: Optional[str]
+    #: An RFC 3339 time.
+    verified_at: Optional[str]
+
+class Alert(TypedDict):
+    id: str
+    kind: Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability"]
+    #: A limit's name; a service's ID; a refusal's site and limit (wake:concurrent_vcpu); a domain's ID.
+    subject: str
+    #: The reading's period: a UTC month (2026-11), a UTC day (2026-11-18), or none (empty).
+    period: str
+    level: Literal["warning", "critical"]
+    #: 80 or 100 (a share of the limit), a cause (renewal_blocked, certificate_expired, ...), or the most
+    #: severe advisory's severity (malicious, critical, high, ...).
+    threshold: str
+    #: Each change and the resolution take the next.
+    revision: int
+    #: The kind's fields: a limit's name, value and use; a service's name and whether it runs; a refusal's
+    #: site and limit; a domain's hostname and cause; a service's name, its advisories (by ID) and how many
+    #: there are, by severity.
+    fields: Dict[str, Any]
+    state: Literal["open", "resolved"]
+    #: An RFC 3339 time.
+    opened_at: str
+    #: An RFC 3339 time.
+    changed_at: str
+    #: An RFC 3339 time.
+    resolved_at: Optional[str]
+    resolution: Optional[Literal["period_ended", "limit_raised", "cleared", "removed"]]
+
+class DomainServiceVariant1(TypedDict):
+    id: str
+    name: str
+
+class DomainReasonVariant1(TypedDict):
+    code: Literal["txt_missing", "txt_ambiguous", "not_pointing", "caa_forbids", "dns_unknown", "checks_stopped", "claimed_elsewhere", "service_not_serving", "proxy_unreachable", "validation_failed", "certificate_expired"]
+    message: str
+
+class DomainRecordsItem(TypedDict):
+    type: Literal["CNAME", "TXT"]
+    name: str
+    value: str
+    #: seen: there as given (the CNAME naming its value, the TXT holding this domain's value; another value is
+    #: missing). hidden: a CNAME behind a proxy, which hides it. unknown: its DNS servers didn't answer, or it
+    #: isn't checked yet.
+    seen: Literal["seen", "missing", "hidden", "unknown"]
+
+class DomainCertificate(TypedDict):
+    """Its certificate (null until one is issued)."""
+    #: An RFC 3339 time.
+    expires_at: str
+    #: The certificate authority that issued it.
+    issuer: str
+    #: When it renews (a time in the authority's renewal window, or two thirds of its life). An RFC 3339 time.
+    renews_after: str
+
+class DomainRenewal(TypedDict):
+    """An active domain's renewal (null otherwise)."""
+    #: blocked: its records stopped passing, so it isn't renewed until they pass again. failing: its last
+    #: attempt didn't succeed (the certificate authority refused it, or its proxy didn't pass the challenge
+    #: through), and it is tried again, within a day.
+    state: Literal["ok", "blocked", "failing"]
+    reason: Optional[DomainRenewalReasonVariant1]
+    #: When its certificate ends. An RFC 3339 time.
+    serves_until: str
+
+class DomainRenewalReasonVariant1(TypedDict):
+    code: Literal["txt_missing", "not_pointing", "caa_forbids", "validation_failed", "proxy_unreachable"]
+    message: str
+
+class DomainCreate(TypedDict):
+    hostname: str
+    #: The service it serves: its ID or name (none if absent).
+    service: NotRequired[Optional[str]]
+
+class DomainUpdate(TypedDict):
+    #: The service it serves: its ID or name, or null for none.
+    service: Optional[str]
+
 class ListFirewallPoliciesResponse(TypedDict):
     items: List[FirewallPolicy]
 
@@ -1305,6 +1520,20 @@ class Usage(TypedDict):
     period_end: str
     used: UsageUsed
     limits: Limits
+    #: The disk kept now against limits.disk_gb. Full, the environment's new services, deployments, jobs, job
+    #: versions, templates and sandboxes are refused (429 quota_exceeded naming disk_gb) until it deletes what
+    #: it no longer needs or the limit is raised; what runs keeps running.
+    disk: NotRequired[UsageDisk]
+    traces: NotRequired[TraceDay]
+    #: The month's budgets the plan sets (build minutes, sandbox hours, egress in GB): an alert opens at 80%
+    #: and 100%. At 100% of egress_gb_month the workloads' outbound traffic is slowed (egress).
+    budgets: List[UsageBudgetsItem]
+    #: The open alerts about these numbers (usage, disk, tracing_paused).
+    alerts: List[Alert]
+    #: The month's egress against the allowance. Once the workloads have sent egress_gb_month, their outbound
+    #: traffic is slowed, not stopped, until a pack raises the allowance or the month ends; slowing starts and
+    #: ends within a minute of either.
+    egress: NotRequired[UsageEgress]
 
 class UsageUsed(TypedDict):
     #: Awake vCPU-seconds: each instance's awake time times its vCPUs (builders excluded).
@@ -1317,13 +1546,164 @@ class UsageUsed(TypedDict):
     job_seconds: NotRequired[float]
     #: Build time, each build from its start to its end.
     build_seconds: NotRequired[float]
-    #: Bytes the environment's workloads sent.
+    #: Bytes the environment's workloads and builds sent, less what the platform dropped of them (its rate
+    #: limits, a firewall policy's refusals, a slowed rate).
     egress_bytes: NotRequired[int]
     #: The largest awake vCPU count this period, as concurrent_vcpu counts it.
     concurrent_vcpu_peak: NotRequired[float]
     #: Disk kept now, in GiB: the memory snapshots its instances keep on their hosts and the images of each
     #: service's active and previous deployments and of each job's current version.
     disk_gb: NotRequired[float]
+
+class UsageDisk(TypedDict):
+    """The disk kept now against limits.disk_gb. Full, the environment's new services, deployments, jobs, job
+    versions, templates and sandboxes are refused (429 quota_exceeded naming disk_gb) until it deletes what it
+    no longer needs or the limit is raised; what runs keeps running.
+    """
+    #: Whether the environment keeps its disk_gb or more now, so new work that keeps disk is refused.
+    full: bool
+
+class TraceDay(TypedDict):
+    """The environment's traces today (a UTC day)."""
+    #: The day (UTC).
+    day: str
+    units_kept: int
+    spans_kept: int
+    #: The plan's trace units a day (null: no limit).
+    units_limit: Optional[int]
+    #: The day's units are spent: spans are not kept until the day ends.
+    paused: bool
+    #: Spans not kept today, and the units they would have taken, by reason: quota (past the day's units),
+    #: pace (past a minute's share of what is left of the day), reserve (the gateway's spans of failed
+    #: requests past their tenth of the units), trace_cap (past the 2,000 spans a trace keeps), off (tracing
+    #: was off), untraced (a workload Impulse does not trace), redaction (a secret that could not be read to
+    #: redact it), lost (spans that could not be stored).
+    dropped: Dict[str, TraceDayDroppedValue]
+
+class TraceDayDroppedValue(TypedDict):
+    spans: int
+    units: int
+
+class UsageBudgetsItem(TypedDict):
+    name: Literal["build_minutes_month", "sandbox_hours_month", "egress_gb_month"]
+    limit: float
+    use: float
+    #: The percentage of the limit used.
+    share: float
+
+class UsageEgress(TypedDict):
+    """The month's egress against the allowance. Once the workloads have sent egress_gb_month, their outbound
+    traffic is slowed, not stopped, until a pack raises the allowance or the month ends; slowing starts and
+    ends within a minute of either.
+    """
+    #: Whether the workloads are slowed now.
+    slowed: bool
+    #: The rate the workloads are slowed to, shared between them (each keeps at least 0.1), in megabits a
+    #: second; null where the plan sets no egress allowance.
+    slowed_mbps: Optional[float]
+
+class AlertPage(TypedDict):
+    items: List[Alert]
+    next_cursor: Optional[str]
+    #: The feed's head as the list's first page was read (each page answers it): follow GET /alert-events from
+    #: it.
+    feed_cursor: str
+
+class AlertEventPage(TypedDict):
+    items: List[AlertEvent]
+    #: Where the next read starts. Always present.
+    next_cursor: str
+
+class AlertEvent(TypedDict):
+    """An event as the feed and webhooks carry it. Fields are added in later versions, never renamed or dropped."""
+    version: Literal[1]
+    id: str
+    #: webhook.test: a webhook's test, sent to it alone.
+    type: Literal["alert.opened", "alert.changed", "alert.resolved", "feed.gap", "webhook.test"]
+    #: An RFC 3339 time.
+    at: str
+    #: The environment's first judging recorded what it found: webhooks and email skip it.
+    backfill: bool
+    environment: AlertEventEnvironment
+    #: The alert at this event's revision (absent for feed.gap).
+    alert: NotRequired[Dict[str, Any]]
+    #: A feed.gap's scope, its UTC day and resumes_at: the feed records nothing more until then.
+    gap: NotRequired[Dict[str, Any]]
+    summary: str
+
+class AlertEventEnvironment(TypedDict):
+    id: str
+    handle: str
+
+class AlertWebhookList(TypedDict):
+    items: List[AlertWebhook]
+
+class AlertWebhook(TypedDict):
+    """A webhook receiving the environment's alert events (alert.opened, alert.changed, alert.resolved,
+    feed.gap), each delivered at least once within a day, in no order (each carries its alert's revision); and
+    webhook.challenge and webhook.test when asked.
+    """
+    id: str
+    #: Its whole URL (to a key with compute:manage alone).
+    url: NotRequired[str]
+    #: Its URL's scheme and host.
+    url_host: str
+    #: A changed URL waiting for its challenge (to a key with compute:manage alone).
+    url_next: NotRequired[str]
+    #: A changed URL's scheme and host, served once its challenge is echoed.
+    url_changing_to: Optional[str]
+    state: Literal["pending_verification", "active", "paused"]
+    #: Paused by its owner; by its host name resolving to no public address; by its receiver answering 410; or
+    #: after 20 deliveries in a row its receiver refused. PATCH paused false resumes it (one whose receiver
+    #: answered 410 waits for its challenge's echo, as a new one does).
+    paused_reason: Optional[Literal["owner", "address_refused", "gone", "failures"]]
+    #: The alert kinds it receives (empty: every kind).
+    kinds: List[Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability"]]
+    #: The lowest level it is sent an alert at; once sent one, it is sent every later revision of that alert,
+    #: whatever its level.
+    min_level: Literal["warning", "critical"]
+    #: An RFC 3339 time.
+    verified_at: Optional[str]
+    #: An RFC 3339 time.
+    last_success_at: Optional[str]
+    #: An RFC 3339 time.
+    last_failure_at: Optional[str]
+    #: How the last failed delivery ended (answered 503, no answer within 5s...).
+    last_failure: Optional[str]
+    deliveries_waiting: int
+    secret_rotation: AlertWebhookSecretRotation
+    #: Its signing secret, shown once: when it is made, and (the new one) by a rotation.
+    secret: NotRequired[str]
+    #: Send it as If-Match to change the webhook only as you read it.
+    revision: str
+    #: An RFC 3339 time.
+    created_at: str
+
+class AlertWebhookSecretRotation(TypedDict):
+    #: A new secret is staged: both sign until it is activated.
+    staged: bool
+    #: An RFC 3339 time.
+    rotated_at: Optional[str]
+
+class AlertWebhookCreate(TypedDict):
+    #: An https URL on port 443 at a public host name, with no user and no fragment.
+    url: str
+    #: Omitted or empty: every kind.
+    kinds: NotRequired[List[Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability"]]]
+    #: Default: `warning`
+    min_level: NotRequired[Literal["warning", "critical"]]
+
+class AlertWebhookUpdate(TypedDict):
+    url: NotRequired[str]
+    kinds: NotRequired[List[Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability"]]]
+    min_level: NotRequired[Literal["warning", "critical"]]
+    paused: NotRequired[bool]
+
+class AlertWebhookTest(TypedDict):
+    outcome: Literal["delivered", "failed", "refused", "gone", "address_refused"]
+    #: The receiver's HTTP status (null: none).
+    status: Optional[int]
+    detail: Optional[str]
 
 class SourceConfig(TypedDict):
     type: Literal["none", "git_push", "github"]
@@ -1335,6 +1715,10 @@ class SourceConfig(TypedDict):
     #: For git_push, the Impulse remote (the CLI writes it into the repo).
     remote_url: NotRequired[Optional[str]]
     last_deployed_commit: NotRequired[Optional[str]]
+    #: A github source's: its open pull requests get previews.
+    previews: NotRequired[bool]
+    #: A github source's: bots' pull requests get previews too.
+    preview_bots: NotRequired[bool]
     revision: str
 
 SourceConfigWrite = Union["SourceConfigWriteGitPush", "SourceConfigWriteGithub"]
@@ -1360,6 +1744,12 @@ class SourceConfigWriteGithub(TypedDict):
     auto_deploy: NotRequired[bool]
     #: Default: `auto`
     builder: NotRequired[Literal["auto", "node", "deno", "dockerfile", "binary"]]
+    #: A preview for each open pull request into the branch, from the repository's own branches and by people
+    #: who can write to it, at its own URL, made again at each push and removed when it closes (or after seven
+    #: days without one). Omitted: as it is (off until turned on).
+    previews: NotRequired[bool]
+    #: Bots' pull requests (Dependabot, Renovate) previewed too, with previews on. Omitted: as it is (off).
+    preview_bots: NotRequired[bool]
 
 class CreateGithubInstallLinkResponse(TypedDict):
     url: str
@@ -1384,35 +1774,359 @@ class ListGithubRepositoriesResponseItemsItem(TypedDict):
     default_branch: str
     private: NotRequired[bool]
 
+class PreviewPage(TypedDict):
+    items: List[Preview]
+    next_cursor: Optional[str]
+
+class Preview(TypedDict):
+    """A service's preview of one of its repository's open pull requests: made for one into its branch, from the
+    repository's own branch, by a person who can write to the repository (a bot's when the source previews
+    bots'), that changes something under its root, within the plan's previews. A fork's pull request gets
+    none.
+    """
+    pull_request: int
+    #: The pull request's author's GitHub login.
+    author: str
+    #: Its head's branch.
+    branch: str
+    #: Its head commit.
+    commit_sha: str
+    #: waiting: not made yet (its turn for the plan's previews, its build minutes or fetches, or being
+    #: judged); building (its deployment may wait for the plan's capacity: reason says so); active, at url;
+    #: failed (its deployment did: its service's deployments say why); destroying; refused (reason says why);
+    #: skipped: nothing under the service's root changes; removed until its next push (through the API, or
+    #: after seven days without a push).
+    state: Literal["waiting", "building", "active", "failed", "destroying", "refused", "skipped", "removed"]
+    #: Why it has no preview made; once one is, why its deployment waits for the plan's capacity while it
+    #: waits (previews yield to production). Null otherwise.
+    reason: NotRequired[Optional[str]]
+    #: Its preview's own service, read with GET /services/{service} (absent while none is made).
+    service: NotRequired[str]
+    #: Absent until it is active.
+    url: NotRequired[str]
+    #: When its running deployment went live (active alone). An RFC 3339 time.
+    deployed_at: NotRequired[Optional[str]]
+    #: Removed then unless the pull request is pushed to; the push makes it again. An RFC 3339 time.
+    expires_at: str
+    #: When its preview was made (absent while none is). An RFC 3339 time.
+    created_at: NotRequired[str]
+
+class VulnerabilityPage(TypedDict):
+    service: str
+    #: The deployment read (null when the service runs none).
+    deployment: Optional[str]
+    sbom: PackageList
+    #: When the advisories were last brought up to date (null before they first were). Newer advisories are
+    #: matched once they are. An RFC 3339 time.
+    advisories_updated_at: Optional[str]
+    items: List[Vulnerability]
+    next_cursor: Optional[str]
+
+class PackageList(TypedDict):
+    """The list of packages the deployment's build found in its image."""
+    #: partial: something was not read (its notes say what); unavailable: no list was made (its reason says
+    #: why).
+    state: Literal["complete", "partial", "unavailable"]
+    #: Why no list was made: not_built, the deployment has no image yet (it is building, or its build failed);
+    #: not_scanned, it was built before packages were listed; not_reported, its build listed none; not_read,
+    #: its build's list could not be read. Deploying again makes one.
+    reason: Optional[Literal["not_built", "not_scanned", "not_reported", "not_read"]]
+    packages: int
+    #: The image's operating system, as it names itself.
+    os: Optional[str]
+    notes: List[str]
+    #: An RFC 3339 time.
+    scanned_at: Optional[str]
+
+class Vulnerability(TypedDict):
+    """A package of the deployment's image that a published advisory affects."""
+    id: str
+    advisory: VulnerabilityAdvisory
+    package: VulnerabilityPackage
+    #: The lowest version that fixes it (null when none is known).
+    fixed_in: Optional[str]
+    #: An operating system package of the runtime image the build's template (node, deno, functions, binary)
+    #: builds on: Impulse moves that image on, and a deployment after it picks up the fix.
+    platform_managed: bool
+    #: Whether it raises the service's vulnerability alert: a malicious package; an application package with a
+    #: known fix, or rated critical or high; an operating system package of an image you chose (a Dockerfile's
+    #: or an image source's) with a known fix that its distribution ships.
+    alerts: bool
+    #: An RFC 3339 time.
+    found_at: str
+
+class VulnerabilityAdvisory(TypedDict):
+    id: str
+    #: Its other IDs (a CVE's, for one).
+    aliases: List[str]
+    summary: str
+    #: As the advisory rates it, or by its CVSS v3 base score; unknown when it has neither.
+    severity: Literal["critical", "high", "medium", "low", "unknown"]
+    #: The CVSS v3 base score its severity came from.
+    score: Optional[float]
+    #: The package is reported as malicious: remove it.
+    malicious: bool
+    #: An RFC 3339 time.
+    published_at: Optional[str]
+    #: An RFC 3339 time.
+    modified_at: str
+    #: Where to read it.
+    url: str
+
+class VulnerabilityPackage(TypedDict):
+    #: npm, Go, or an operating system's release (Debian:13, Alpine:v3.20).
+    ecosystem: str
+    #: Its name (an operating system's package by its source package's).
+    name: str
+    version: str
+    #: Where the image holds it (a lockfile, a package.json, a package database, an executable).
+    paths: List[str]
+
+class SearchTracesResponse(TypedDict):
+    items: List[TraceSummary]
+    next_cursor: Optional[str]
+
+class TraceSummary(TypedDict):
+    trace_id: str
+    #: The root span's name: the earliest span with no parent, or whose parent is in another process. Until
+    #: one has come (complete is false), the earliest span's.
+    root_name: str
+    #: What made the root span: a service's name, or a job run's ID.
+    workload: str
+    #: An RFC 3339 time.
+    start_time: str
+    #: From the first span's start to the last span's end.
+    duration_ms: float
+    span_count: int
+    #: The trace units its spans took of their days' (a span of up to 2 KiB as kept is one).
+    units: int
+    #: error: a span's status is an error.
+    status: Literal["ok", "error"]
+    #: Whether its root span has come.
+    complete: bool
+    #: Whether spans were left out or cut: to a span's bounds, past the 2,000 spans a trace keeps, or past the
+    #: day's trace units.
+    truncated: bool
+    #: When Impulse first took one of its spans: the order traces are listed in, and what since filters. An
+    #: RFC 3339 time.
+    first_seen_at: str
+
+class Trace(TypedDict):
+    """A trace's summary, and its spans by start."""
+    trace_id: str
+    #: The root span's name: the earliest span with no parent, or whose parent is in another process. Until
+    #: one has come (complete is false), the earliest span's.
+    root_name: str
+    #: What made the root span: a service's name, or a job run's ID.
+    workload: str
+    #: An RFC 3339 time.
+    start_time: str
+    #: From the first span's start to the last span's end.
+    duration_ms: float
+    span_count: int
+    #: The trace units its spans took of their days' (a span of up to 2 KiB as kept is one).
+    units: int
+    #: error: a span's status is an error.
+    status: Literal["ok", "error"]
+    #: Whether its root span has come.
+    complete: bool
+    #: Whether spans were left out or cut: to a span's bounds, past the 2,000 spans a trace keeps, or past the
+    #: day's trace units.
+    truncated: bool
+    #: When Impulse first took one of its spans: the order traces are listed in, and what since filters. An
+    #: RFC 3339 time.
+    first_seen_at: str
+    spans: List[Span]
+
+class Span(TypedDict):
+    """A span, as the workload that made it sent it (every string in it is the workload's), or the gateway's own
+    span of a request to a service (origin gateway): named by its method, with the request's method, scheme,
+    path (never its query), host, protocol and status, and a wake span beneath it when the request waited for
+    its service to start.
+    """
+    span_id: str
+    #: Null for a span with no parent.
+    parent_span_id: Optional[str]
+    name: str
+    kind: Literal["unspecified", "internal", "server", "client", "producer", "consumer"]
+    #: An RFC 3339 time.
+    start_time: str
+    duration_ms: float
+    status: Literal["unset", "ok", "error"]
+    status_message: str
+    #: What made it: a service's name, or a job run's ID.
+    workload: str
+    #: The service's deployment that made it ("" for a job run's).
+    deployment_id: str
+    #: Who made it: the workload, or the gateway in front of the service (its workload is then the service the
+    #: request was for).
+    origin: Literal["workload", "gateway"]
+    attributes: SpanAttributes
+    events: List[SpanEventsItem]
+    links: List[SpanLinksItem]
+
+#: Attributes by key: a string, boolean, integer or number; an array of values; an object of attributes; bytes
+#: in base64. A number JSON cannot write (NaN, an infinity) is the string NaN, Infinity or -Infinity.
+SpanAttributes = Dict[str, Any]
+
+class SpanEventsItem(TypedDict):
+    #: An RFC 3339 time.
+    time: str
+    name: str
+    attributes: SpanAttributes
+
+class SpanLinksItem(TypedDict):
+    trace_id: str
+    span_id: str
+    attributes: SpanAttributes
+
+class OtlpTracesData(TypedDict):
+    """OpenTelemetry's JSON encoding of a TracesData (OTLP), IDs in hex."""
+    resourceSpans: List[Dict[str, Any]]
+
+class Tracing(TypedDict):
+    #: Whether the environment keeps its workloads' spans, and the gateway's spans of requests to its services
+    #: (seven days).
+    enabled: bool
+    #: Whether pull requests' previews are traced too (off until turned on).
+    previews: bool
+    #: The share of traces kept: of requests to its services, and of those workloads start themselves, as each
+    #: is told at its start.
+    sample_ratio: float
+    #: The collector the environment's kept spans are also sent to (null: none).
+    export: Optional[TraceExport]
+    state: TracingState
+
+class TraceExport(TypedDict):
+    #: The collector's traces URL the spans are sent to.
+    endpoint: str
+    headers: List[TraceExportHeader]
+    state: TraceExportState
+
+class TraceExportHeader(TypedDict):
+    #: The header, as Authorization.
+    name: str
+    #: The environment secret (scope environment: a workload's own of the same name does not count) whose
+    #: value the header is sent with: cloaked to the endpoint's host, with this header among its headers. It
+    #: is checked again at every delivery; one no longer cloaked so stops the export.
+    secret: str
+
+class TraceExportState(TypedDict):
+    #: retrying: the last request failed in a way that may pass (no answer, 408, 429 or 5xx): it is sent again
+    #: from retry_at, waiting from 5 seconds to 5 minutes (longer if the collector's Retry-After asks), spans
+    #: kept more than an hour ago left out. stopped: the collector answered another status (or a header's
+    #: secret is no longer cloaked to it, or no longer opens): nothing is sent until the export is set again.
+    status: Literal["delivering", "retrying", "stopped"]
+    #: When the collector last took a batch. An RFC 3339 time.
+    last_delivered_at: Optional[str]
+    last_failure: Optional[TraceExportStateLastFailure]
+    #: While retrying: when it is sent again. An RFC 3339 time.
+    retry_at: Optional[str]
+    #: The spans the collector took today (UTC), and their trace units.
+    delivered_today: TraceExportStateDeliveredToday
+    #: The spans not sent today (UTC), and their units: kept more than an hour before they could be sent, or
+    #: too large for the collector to take in a request of their own.
+    dropped_today: TraceExportStateDroppedToday
+
+class TraceExportStateLastFailure(TypedDict):
+    #: An RFC 3339 time.
+    at: str
+    #: http: the collector answered `status` (null: no valid HTTP status), as a 413 for spans too large even
+    #: alone (passed, the export delivering still); timeout, unreachable, tls: no answer came (none in time,
+    #: no connection to a public address, no certificate trusted for its name); secret: a header's secret is
+    #: no longer one the export may send.
+    reason: Literal["http", "timeout", "unreachable", "tls", "secret"]
+    #: The collector's HTTP status, for reason http.
+    status: Optional[int]
+
+class TraceExportStateDeliveredToday(TypedDict):
+    """The spans the collector took today (UTC), and their trace units."""
+    spans: int
+    units: int
+
+class TraceExportStateDroppedToday(TypedDict):
+    """The spans not sent today (UTC), and their units: kept more than an hour before they could be sent, or too
+    large for the collector to take in a request of their own.
+    """
+    spans: int
+    units: int
+
+class TracingState(TypedDict):
+    #: paused: the day's trace units are spent, and spans are not kept until resets_at.
+    status: Literal["on", "off", "paused"]
+    #: The share of requests to its services traced now: sample_ratio, lowered while the recent rate would
+    #: spend the rest of the day's units before resets_at; 0 while tracing is off or paused (while paused, a
+    #: failed request is still traced, from the last tenth of the units).
+    effective_sample_ratio: float
+    #: Trace units kept today (UTC).
+    units_kept: int
+    #: The plan's trace units a day (null: no limit). Sampled spans may take nine tenths of them, no more in a
+    #: minute than an hour's worth of what is left of the day; the last tenth is kept for the gateway's spans
+    #: of failed requests it did not sample.
+    units_limit: Optional[int]
+    #: When the day's units start again. An RFC 3339 time.
+    resets_at: str
+    #: Running instances that started while tracing was off: their spans are kept from their next start.
+    awaiting_restart: int
+
+class TracingChange(TypedDict):
+    #: Omitted: as it is.
+    enabled: NotRequired[bool]
+    #: Omitted: the ratio as it is.
+    sample_ratio: NotRequired[float]
+    #: Pull requests' previews traced too. Omitted: as it is.
+    previews: NotRequired[bool]
+    #: Omitted: the export as it is; null: none.
+    export: NotRequired[Optional[TraceExportChange]]
+
+class TraceExportChange(TypedDict):
+    #: The collector's OTLP/HTTP endpoint, https on port 443: its base (`https://api.example.com`, sent to
+    #: `/v1/traces`) or its traces URL (ending in `/v1/traces`); a host name under a public top-level domain,
+    #: never an address; no user, query or fragment. Spans go as OTLP protobuf, gzip, up to 1,000 in a request
+    #: (more when one trace's spans were kept together).
+    endpoint: str
+    #: The request headers the collector needs (its API key), each named once, none the export sets itself
+    #: (Content-Type, Content-Encoding) or one that frames or routes a request; their values 16 KiB in all.
+    headers: NotRequired[List[TraceExportHeader]]
+
 class ListAuditEventsResponse(TypedDict):
     items: List[AuditEvent]
     next_cursor: Optional[str]
 
 class AuditEvent(TypedDict):
-    """One change in the environment, or a known key's refusal. A request taken whose work goes on (outcome
-    allowed) names its operation, and that operation's end is a second event: the same action, request ID and
-    operation, by system, succeeded or failed with its reason. A command's end is sandbox.exec.end. A key's
-    refusals of one action are one event a minute. Events are kept 90 days, and go with the environment's
-    purge.
+    """One change in the environment, or a known key's or sandbox access token's refusal (an E2B-compatible
+    call's too). A request taken whose work goes on (outcome allowed) names its operation, and that
+    operation's end is a second event: the same action, request ID and operation, by system, succeeded or
+    failed with its reason. A command's end is sandbox.exec.end. A key's or token's refusals of one action are
+    one event a minute. Events are kept 90 days, and go with the environment's purge.
 
     Actions. By a key or a sandbox's access token: upload.create; service.create, service.update,
-    service.delete, service.restart, service.source.set; deployment.create (a git push's too),
-    deployment.activate; env.set, env.unset; github.install_link.create, github.installation.bind (confirmed
-    in the installer's browser, through the key's link; refused, installation_not_yours),
+    service.delete, service.restart, service.source.set, service.preview_destroy; deployment.create (a git
+    push's too), deployment.activate; env.set, env.unset; github.install_link.create, github.installation.bind
+    (confirmed in the installer's browser, through the key's link; refused, installation_not_yours),
     github.installation.unbind; sandbox.create, sandbox.destroy, sandbox.suspend, sandbox.resume,
     sandbox.extend, sandbox.act_as.replace, sandbox.act_as.drop, sandbox.exec, sandbox.exec.signal,
     sandbox.files.write, sandbox.files.delete, sandbox.files.mkdir, sandbox.files.rename, sandbox.port.expose,
     sandbox.port.unexpose, sandbox.port.rotate_token, sandbox.envd_token; template.build, template.delete;
     job.create, job.update, job.delete, job.version.create, job.run, job.run.cancel; schedule.create,
-    schedule.update, schedule.delete; firewall_policy.create, firewall_policy.replace, firewall_policy.delete.
-    Refused, also sandbox.exec.input and sandbox.exec.resize. By the platform: environment.provision,
-    environment.change_policy, environment.suspend, environment.unsuspend, environment.terminate,
-    environment.restore, environment.reconcile, key.create, key.revoke, binding.put, binding.delete. By
-    support: env.set, env.unset, upload.create, service.create, service.delete, environment.create,
-    deployment.create, deployment.activate, instance.create, instance.start, instance.stop, instance.suspend,
-    instance.resume, instance.destroy. By the system: each operation's end, sandbox.exec.end,
-    deployment.activated, deployment.rolled_back, sandbox.expire, deployment.create (a GitHub push's, on its
-    delivery), github.installation.unbind (its installation deleted on GitHub).
+    schedule.update, schedule.delete; firewall_policy.create, firewall_policy.replace, firewall_policy.delete;
+    domain.add, domain.update, domain.remove, domain.check; tracing.update; alert.webhook_add,
+    alert.webhook_change, alert.webhook_remove, alert.webhook_verify (a challenge not echoed, failed),
+    alert.webhook_rotate, alert.webhook_activate_secret, alert.webhook_test. Refused, also sandbox.exec.input
+    and sandbox.exec.resize. By the platform: environment.provision, environment.change_policy,
+    environment.suspend, environment.unsuspend, environment.terminate, environment.restore,
+    environment.reconcile, key.create, key.revoke, binding.put, binding.delete. By support: env.set,
+    env.unset, upload.create, service.create, service.delete, environment.create, deployment.create,
+    deployment.activate, instance.create, instance.start, instance.stop, instance.suspend, instance.resume,
+    instance.destroy, restriction.apply and restriction.lift (the restriction's ID; GET /environment shows
+    those in force, with their notice). By the system: each operation's end, sandbox.exec.end,
+    deployment.activated, deployment.rolled_back (a platform update's too, its reason the copy's),
+    sandbox.expire, deployment.create (a GitHub push's, on its delivery; a platform update's, reason_code
+    platform_update), deployment.activate (a platform update's return to the deployment it copied, reason_code
+    platform_update), sandbox.restart (a security update that cannot wait: the sandbox booted again from its
+    files, reason_code platform_update), github.installation.unbind (its installation deleted on GitHub),
+    service.preview_made and service.preview_removed (a pull request's preview), restriction.lift (a
+    restriction past its expiry).
     """
     #: The event (aud_…).
     id: str
@@ -1429,7 +2143,8 @@ class AuditEvent(TypedDict):
     request_id: str
     #: The operation an allowed event began and its end closes.
     operation_id: Optional[str]
-    #: Why it failed, was refused or happened: permission, key_revoked, key_expired, nonzero_exit, ttl, …
+    #: Why it failed, was refused or happened: permission, key_revoked, key_expired, signature_expired (an
+    #: upload URL used past its expiry), nonzero_exit, ttl, …
     reason_code: Optional[str]
 
 class Problem(TypedDict):
@@ -1438,7 +2153,7 @@ class Problem(TypedDict):
     status: int
     detail: NotRequired[str]
     instance: NotRequired[str]
-    code: Literal["invalid_request", "invalid_params", "unsupported_media_type", "payload_too_large", "unauthenticated", "permission_denied", "source_denied", "resource_not_found", "name_conflict", "precondition_failed", "idempotency_conflict", "idempotency_key_required", "lifecycle_conflict", "environment_suspended", "capability_unavailable", "quota_exceeded", "rate_limited", "build_failed", "deploy_unhealthy", "rolled_back", "sandbox_expired", "exec_timeout", "act_as_refused", "secret_already_issued", "internal_error", "service_unavailable"]
+    code: Literal["invalid_request", "invalid_params", "unsupported_media_type", "payload_too_large", "unauthenticated", "permission_denied", "source_denied", "resource_not_found", "name_conflict", "precondition_failed", "idempotency_conflict", "idempotency_key_required", "lifecycle_conflict", "environment_suspended", "capability_unavailable", "quota_exceeded", "rate_limited", "build_failed", "deploy_unhealthy", "rolled_back", "sandbox_expired", "exec_timeout", "act_as_refused", "secret_already_issued", "internal_error", "service_unavailable", "preview_managed", "cursor_expired", "webhook_unverified"]
     request_id: NotRequired[str]
     retryable: NotRequired[bool]
     retry_after: NotRequired[Optional[int]]
@@ -3287,7 +4002,7 @@ class Api:
         timeout: Optional[float] = None,
         extra_headers: Optional[Mapping[str, str]] = None,
     ) -> ExposedPort:
-        """Expose a guest port at https://{port}-{sandbox}.sbx.impulse.run, token-gated unless public.
+        """Expose a guest port at https://{port}-{sandbox}.{region}.sbx.impulse.run, token-gated unless public.
 
         Exposes one of the sandbox's guest ports through the region's gateways, or changes whether an exposed
         one is public. A private port answers only requests that carry its access token in the
@@ -3620,6 +4335,180 @@ class Api:
             extra_headers=extra_headers,
         ))
 
+    def list_domains(
+        self,
+        *,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        service: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> DomainPage:
+        """List the environment's custom domains.
+
+        Needs ``compute:read``.
+        """
+        return cast("DomainPage", self._transport.request(
+            operation="listDomains",
+            method="GET",
+            path="/domains",
+            query={"cursor": cursor, "limit": limit, "service": service},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def add_domain(
+        self,
+        body: DomainCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Add a custom domain.
+
+        The domain is pending, with the two records to add at the name's DNS: a CNAME to the environment's
+        target, and a TXT record proving the name is yours (keep it: renewals check it). It is checked at
+        once, then on a back-off, and verified once both are seen and its CAA records allow the platform's
+        authority. Anyone can add any name; the first environment whose own TXT value is seen holds it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", self._transport.request(
+            operation="addDomain",
+            method="POST",
+            path="/domains",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_domain(
+        self,
+        domain: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Get a custom domain, with its records as last seen.
+
+        Needs ``compute:read``.
+        """
+        return cast("Domain", self._transport.request(
+            operation="getDomain",
+            method="GET",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_domain(
+        self,
+        domain: str,
+        body: DomainUpdate,
+        *,
+        if_match: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Name another service for a domain (or none). Its records and certificate stay as they are.
+
+        Send its `revision` as `If-Match` to change it only as you read it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", self._transport.request(
+            operation="updateDomain",
+            method="PATCH",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers={"If-Match": if_match},
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def remove_domain(
+        self,
+        domain: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Remove a custom domain. Its name is held no longer; adding it again needs no change to its records.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="removeDomain",
+            method="DELETE",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def check_domain(
+        self,
+        domain: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Check a domain's records now, and start its automatic checks again.
+
+        Answers with the domain as just checked; its lookups take a few seconds at most. A few checks a minute
+        per domain.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", self._transport.request(
+            operation="checkDomain",
+            method="POST",
+            path="/domains/{}/check".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     def list_firewall_policies(
         self,
         *,
@@ -3813,6 +4702,346 @@ class Api:
             extra_headers=extra_headers,
         ))
 
+    def list_alerts(
+        self,
+        *,
+        state: Optional[Literal["open", "resolved"]] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertPage:
+        """The environment's alerts, newest first, with its feed's head.
+
+        An alert is opened when a budget passes 80% or 100% of the plan's, tracing pauses for the day, the
+        disk passes 80% or 100% of the plan's, a service is held at the plan's capacity, a wake or a
+        background run is refused at it, a custom domain needs attention, or a service runs packages with
+        known vulnerabilities; it changes as its level or threshold moves (or a vulnerability alert's
+        advisories do), and resolves with a reason. Take this snapshot, then follow GET /alert-events from its
+        feed_cursor: nothing is missed.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertPage", self._transport.request(
+            operation="listAlerts",
+            method="GET",
+            path="/alerts",
+            query={"state": state, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_alert(
+        self,
+        alert: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Alert:
+        """One alert, at its latest revision.
+
+        Needs ``compute:read``.
+        """
+        return cast("Alert", self._transport.request(
+            operation="getAlert",
+            method="GET",
+            path="/alerts/{}".format(_p(alert)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_alert_events(
+        self,
+        *,
+        after: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertEventPage:
+        """The environment's alert events, oldest first, after a cursor.
+
+        Each alert's every revision is an event (alert.opened, alert.changed, alert.resolved), in the order
+        they were recorded; a feed.gap event says the day's events passed what the feed keeps: it records
+        nothing more until its gap.resumes_at (the next UTC day), when a reader reads GET /alerts again. With
+        no cursor, the feed starts at its head. Follow next_cursor: a cursor the feed no longer keeps answers
+        410 cursor_expired. Events are kept 30 days; each carries its alert's revision, for a reader to order
+        by.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertEventPage", self._transport.request(
+            operation="listAlertEvents",
+            method="GET",
+            path="/alert-events",
+            query={"after": after, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_alert_webhooks(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhookList:
+        """The environment's alert webhooks, oldest first.
+
+        A key with compute:read sees each URL's scheme and host; one with compute:manage, the whole URL.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertWebhookList", self._transport.request(
+            operation="listAlertWebhooks",
+            method="GET",
+            path="/alerts/webhooks",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def add_alert_webhook(
+        self,
+        body: AlertWebhookCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Add a webhook for the environment's alerts (up to 5, each URL once).
+
+        It is made waiting for its verification and answered with its signing secret, shown this once (a retry
+        of the request answers secret_already_issued). Verify it with POST /alerts/webhooks/{webhook}/verify:
+        until its receiver echoes the challenge it receives nothing else. Events from its making are kept for
+        it and delivered once it is active, within the day; one never verified is removed after a day. Every
+        delivery is signed as Standard Webhooks sign (webhook-id, webhook-timestamp, webhook-signature),
+        afresh at each attempt: verify the signature, and never allowlist the addresses deliveries come from,
+        which every environment's share.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", self._transport.request(
+            operation="addAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_alert_webhook(
+        self,
+        webhook: str,
+        body: AlertWebhookUpdate,
+        *,
+        if_match: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Change a webhook's URL or filter, or pause or resume it.
+
+        A changed URL is verified again (POST .../verify) before it replaces the old one, which is served
+        meanwhile; a webhook never verified takes it at once, and its own URL cancels a change waiting.
+        Resuming sends what waits, from its oldest delivery still within the day. Send its revision as
+        If-Match to change it only as you read it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", self._transport.request(
+            operation="updateAlertWebhook",
+            method="PATCH",
+            path="/alerts/webhooks/{}".format(_p(webhook)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers={"If-Match": if_match},
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def remove_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Remove a webhook, its secrets and what waits for it.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="removeAlertWebhook",
+            method="DELETE",
+            path="/alerts/webhooks/{}".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def verify_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Send the webhook a signed challenge; echoed, its URL (or its changed one) is verified and it is
+        active.
+
+        The receiver is sent {"type": "webhook.challenge", "challenge": "...", "webhook": "whk_..."}, signed
+        like every delivery, and answers 200, application/json, with {"challenge": "the same value"}. One not
+        echoed answers 422 webhook_unverified, saying coarsely why, and records nothing. Challenges and tests
+        take turns: one at a time and 6 a minute an environment (429 rate_limited past them). A webhook its
+        owner paused stays paused once verified.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", self._transport.request(
+            operation="verifyAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/verify".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def rotate_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Stage a new signing secret, shown this once; both secrets sign each delivery until it is activated.
+
+        Give the receiver the new secret, then activate it (POST .../activate-secret); seven days on it is
+        activated on its own. A retry of the request answers secret_already_issued; rotating again replaces a
+        secret staged.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", self._transport.request(
+            operation="rotateAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/rotate".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def activate_alert_webhook_secret(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Make the staged secret the webhook's own; the old one signs nothing more.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", self._transport.request(
+            operation="activateAlertWebhookSecret",
+            method="POST",
+            path="/alerts/webhooks/{}/activate-secret".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def test_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhookTest:
+        """Send a verified webhook a signed test event (webhook.test), outside the feed.
+
+        Sent to its verified URL, under the challenges' turns and budget. A retry of the request is answered
+        the first's outcome, and sends nothing.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhookTest", self._transport.request(
+            operation="testAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/test".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     def get_service_source(
         self,
         service: str,
@@ -3975,6 +5204,245 @@ class Api:
             result="json",
             headers=None,
             idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_preview_deployments(
+        self,
+        service: str,
+        *,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> PreviewPage:
+        """Preview deployments for open pull requests on the connected GitHub repository.
+
+        The service's previews of its repository's open pull requests, by number: each judged, or with a
+        preview made. Turned on with the source's previews.
+
+        Needs ``compute:read``.
+        """
+        return cast("PreviewPage", self._transport.request(
+            operation="listPreviewDeployments",
+            method="GET",
+            path="/services/{}/previews".format(_p(service)),
+            query={"cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def destroy_preview_deployment(
+        self,
+        service: str,
+        pull_request: int,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Operation:
+        """Destroy a preview before its pull request closes.
+
+        Removes the preview until the pull request's next push, which makes it again. 404 when the pull
+        request has no preview made.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("Operation", self._transport.request(
+            operation="destroyPreviewDeployment",
+            method="DELETE",
+            path="/services/{}/previews/{}".format(_p(service), _p(pull_request)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="operation",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_service_vulnerabilities(
+        self,
+        service: str,
+        *,
+        deployment: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> VulnerabilityPage:
+        """The known vulnerabilities in the packages a service's deployment runs, newest first.
+
+        Each build lists the packages of the image it made (its SBOM): the operating system's (Debian,
+        Alpine), the npm packages installed or locked (package-lock, pnpm, yarn and Deno lockfiles), and the
+        Go modules of Go executables. Each package is matched against published advisories (OSV, which carries
+        GitHub's, Go's, Debian's and Alpine's) when the build ends and again whenever a new or changed
+        advisory names it; each match is one item. With no deployment named, the deployment the service runs
+        is read. An empty list is as good as its sbom.state (a partial SBOM's notes say what was not read;
+        unavailable: nothing was) and its advisories_updated_at. A cursor pages within the deployment its
+        first page read. A service whose vulnerabilities alert raises the vulnerability alert (GET /alerts).
+
+        Needs ``compute:read``.
+        """
+        return cast("VulnerabilityPage", self._transport.request(
+            operation="listServiceVulnerabilities",
+            method="GET",
+            path="/services/{}/vulnerabilities".format(_p(service)),
+            query={"deployment": deployment, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def search_traces(
+        self,
+        *,
+        workload: Optional[str] = None,
+        since: Optional[str] = None,
+        min_duration_ms: Optional[int] = None,
+        status: Optional[Literal["ok", "error"]] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SearchTracesResponse:
+        """Search the environment's traces of the last seven days, newest first.
+
+        Traces' summaries, newest first by when Impulse first took one of their spans. Workloads send
+        OpenTelemetry spans (OTLP over HTTP) to their host, as the variables Impulse sets at their start tell
+        them; traces are kept seven days. A filter that matches few traces may answer a page shorter than
+        `limit`, even an empty one, with a `next_cursor` to go on from where it stopped: the list ends at a
+        page whose `next_cursor` is null.
+
+        Needs ``compute:read``.
+        """
+        return cast("SearchTracesResponse", self._transport.request(
+            operation="searchTraces",
+            method="GET",
+            path="/traces",
+            query={"workload": workload, "since": since, "min_duration_ms": min_duration_ms, "status": status, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_trace(
+        self,
+        trace_id: str,
+        *,
+        format: Optional[Literal["otlp"]] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Union[Trace, OtlpTracesData]:
+        """One trace with its spans.
+
+        The trace's summary and its spans, by start: at most 2,000 spans and 8 MiB of span data, past 131,072
+        attribute values (each element of an array or a list counted) the rest of the spans without their
+        attributes, events and links; `truncated` when spans were left out or cut as they were kept or as they
+        are read here. With `format=otlp`, the spans as OpenTelemetry's JSON (a `TracesData`, every resource
+        and scope as it was kept), for tools that read it; the header `Impulse-Trace-Truncated` then says
+        whether spans were left out. Only this environment's spans are read: another environment's spans of
+        the same trace ID are never among them.
+
+        Needs ``compute:read``.
+        """
+        return cast("Union[Trace, OtlpTracesData]", self._transport.request(
+            operation="getTrace",
+            method="GET",
+            path="/traces/{}".format(_p(trace_id)),
+            query={"format": format},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_tracing(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Tracing:
+        """Whether the environment keeps its workloads' traces, at what sample ratio, where it exports them, and
+        today's use.
+
+        Needs ``compute:read``.
+        """
+        return cast("Tracing", self._transport.request(
+            operation="getTracing",
+            method="GET",
+            path="/observability/tracing",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def set_tracing(
+        self,
+        body: TracingChange,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Tracing:
+        """Turn tracing on or off, set its sample ratio, or export its traces to a collector of the customer's
+        own.
+
+        Each member left out is as it is. Off stops keeping running workloads' spans at once. On, or a new
+        ratio, reaches each workload as it next starts (a restart or a deployment): `state.awaiting_restart`
+        counts the running instances that started while tracing was off. An export sends every span kept from
+        then on to the collector, as it is kept (redacted, within the day's units), within a minute or so, at
+        least once (a batch may be sent again after the export is set again mid-request, or the server
+        restarts). Set, it is sent a test export of no spans with its headers, and refused (`invalid_params`
+        at `export.endpoint`: `unreachable`, or `refused` with the collector's status; `too_large` at
+        `export.headers`) unless the collector takes it; an environment's exports are tested at most 6 times
+        in a clock minute, and a test while another is under way may be refused (`rate_limited`). A 413 halves
+        a batch, and later batches are no larger until the export is set again. Set again (after a stop, or to
+        change it), it sends again from where it stopped, up to an hour back; null removes it. A suspended
+        environment can turn tracing off and remove its export, neither turn tracing on nor set an export.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Tracing", self._transport.request(
+            operation="setTracing",
+            method="PUT",
+            path="/observability/tracing",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
             timeout=timeout,
             extra_headers=extra_headers,
         ))
@@ -5846,7 +7314,7 @@ class AsyncApi:
         timeout: Optional[float] = None,
         extra_headers: Optional[Mapping[str, str]] = None,
     ) -> ExposedPort:
-        """Expose a guest port at https://{port}-{sandbox}.sbx.impulse.run, token-gated unless public.
+        """Expose a guest port at https://{port}-{sandbox}.{region}.sbx.impulse.run, token-gated unless public.
 
         Exposes one of the sandbox's guest ports through the region's gateways, or changes whether an exposed
         one is public. A private port answers only requests that carry its access token in the
@@ -6179,6 +7647,180 @@ class AsyncApi:
             extra_headers=extra_headers,
         ))
 
+    async def list_domains(
+        self,
+        *,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        service: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> DomainPage:
+        """List the environment's custom domains.
+
+        Needs ``compute:read``.
+        """
+        return cast("DomainPage", await self._transport.request(
+            operation="listDomains",
+            method="GET",
+            path="/domains",
+            query={"cursor": cursor, "limit": limit, "service": service},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def add_domain(
+        self,
+        body: DomainCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Add a custom domain.
+
+        The domain is pending, with the two records to add at the name's DNS: a CNAME to the environment's
+        target, and a TXT record proving the name is yours (keep it: renewals check it). It is checked at
+        once, then on a back-off, and verified once both are seen and its CAA records allow the platform's
+        authority. Anyone can add any name; the first environment whose own TXT value is seen holds it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", await self._transport.request(
+            operation="addDomain",
+            method="POST",
+            path="/domains",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_domain(
+        self,
+        domain: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Get a custom domain, with its records as last seen.
+
+        Needs ``compute:read``.
+        """
+        return cast("Domain", await self._transport.request(
+            operation="getDomain",
+            method="GET",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_domain(
+        self,
+        domain: str,
+        body: DomainUpdate,
+        *,
+        if_match: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Name another service for a domain (or none). Its records and certificate stay as they are.
+
+        Send its `revision` as `If-Match` to change it only as you read it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", await self._transport.request(
+            operation="updateDomain",
+            method="PATCH",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers={"If-Match": if_match},
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def remove_domain(
+        self,
+        domain: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Remove a custom domain. Its name is held no longer; adding it again needs no change to its records.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="removeDomain",
+            method="DELETE",
+            path="/domains/{}".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def check_domain(
+        self,
+        domain: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Domain:
+        """Check a domain's records now, and start its automatic checks again.
+
+        Answers with the domain as just checked; its lookups take a few seconds at most. A few checks a minute
+        per domain.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Domain", await self._transport.request(
+            operation="checkDomain",
+            method="POST",
+            path="/domains/{}/check".format(_p(domain)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     async def list_firewall_policies(
         self,
         *,
@@ -6372,6 +8014,346 @@ class AsyncApi:
             extra_headers=extra_headers,
         ))
 
+    async def list_alerts(
+        self,
+        *,
+        state: Optional[Literal["open", "resolved"]] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertPage:
+        """The environment's alerts, newest first, with its feed's head.
+
+        An alert is opened when a budget passes 80% or 100% of the plan's, tracing pauses for the day, the
+        disk passes 80% or 100% of the plan's, a service is held at the plan's capacity, a wake or a
+        background run is refused at it, a custom domain needs attention, or a service runs packages with
+        known vulnerabilities; it changes as its level or threshold moves (or a vulnerability alert's
+        advisories do), and resolves with a reason. Take this snapshot, then follow GET /alert-events from its
+        feed_cursor: nothing is missed.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertPage", await self._transport.request(
+            operation="listAlerts",
+            method="GET",
+            path="/alerts",
+            query={"state": state, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_alert(
+        self,
+        alert: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Alert:
+        """One alert, at its latest revision.
+
+        Needs ``compute:read``.
+        """
+        return cast("Alert", await self._transport.request(
+            operation="getAlert",
+            method="GET",
+            path="/alerts/{}".format(_p(alert)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_alert_events(
+        self,
+        *,
+        after: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertEventPage:
+        """The environment's alert events, oldest first, after a cursor.
+
+        Each alert's every revision is an event (alert.opened, alert.changed, alert.resolved), in the order
+        they were recorded; a feed.gap event says the day's events passed what the feed keeps: it records
+        nothing more until its gap.resumes_at (the next UTC day), when a reader reads GET /alerts again. With
+        no cursor, the feed starts at its head. Follow next_cursor: a cursor the feed no longer keeps answers
+        410 cursor_expired. Events are kept 30 days; each carries its alert's revision, for a reader to order
+        by.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertEventPage", await self._transport.request(
+            operation="listAlertEvents",
+            method="GET",
+            path="/alert-events",
+            query={"after": after, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_alert_webhooks(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhookList:
+        """The environment's alert webhooks, oldest first.
+
+        A key with compute:read sees each URL's scheme and host; one with compute:manage, the whole URL.
+
+        Needs ``compute:read``.
+        """
+        return cast("AlertWebhookList", await self._transport.request(
+            operation="listAlertWebhooks",
+            method="GET",
+            path="/alerts/webhooks",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def add_alert_webhook(
+        self,
+        body: AlertWebhookCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Add a webhook for the environment's alerts (up to 5, each URL once).
+
+        It is made waiting for its verification and answered with its signing secret, shown this once (a retry
+        of the request answers secret_already_issued). Verify it with POST /alerts/webhooks/{webhook}/verify:
+        until its receiver echoes the challenge it receives nothing else. Events from its making are kept for
+        it and delivered once it is active, within the day; one never verified is removed after a day. Every
+        delivery is signed as Standard Webhooks sign (webhook-id, webhook-timestamp, webhook-signature),
+        afresh at each attempt: verify the signature, and never allowlist the addresses deliveries come from,
+        which every environment's share.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", await self._transport.request(
+            operation="addAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_alert_webhook(
+        self,
+        webhook: str,
+        body: AlertWebhookUpdate,
+        *,
+        if_match: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Change a webhook's URL or filter, or pause or resume it.
+
+        A changed URL is verified again (POST .../verify) before it replaces the old one, which is served
+        meanwhile; a webhook never verified takes it at once, and its own URL cancels a change waiting.
+        Resuming sends what waits, from its oldest delivery still within the day. Send its revision as
+        If-Match to change it only as you read it.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", await self._transport.request(
+            operation="updateAlertWebhook",
+            method="PATCH",
+            path="/alerts/webhooks/{}".format(_p(webhook)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers={"If-Match": if_match},
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def remove_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Remove a webhook, its secrets and what waits for it.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="removeAlertWebhook",
+            method="DELETE",
+            path="/alerts/webhooks/{}".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def verify_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Send the webhook a signed challenge; echoed, its URL (or its changed one) is verified and it is
+        active.
+
+        The receiver is sent {"type": "webhook.challenge", "challenge": "...", "webhook": "whk_..."}, signed
+        like every delivery, and answers 200, application/json, with {"challenge": "the same value"}. One not
+        echoed answers 422 webhook_unverified, saying coarsely why, and records nothing. Challenges and tests
+        take turns: one at a time and 6 a minute an environment (429 rate_limited past them). A webhook its
+        owner paused stays paused once verified.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", await self._transport.request(
+            operation="verifyAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/verify".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def rotate_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Stage a new signing secret, shown this once; both secrets sign each delivery until it is activated.
+
+        Give the receiver the new secret, then activate it (POST .../activate-secret); seven days on it is
+        activated on its own. A retry of the request answers secret_already_issued; rotating again replaces a
+        secret staged.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", await self._transport.request(
+            operation="rotateAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/rotate".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def activate_alert_webhook_secret(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhook:
+        """Make the staged secret the webhook's own; the old one signs nothing more.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhook", await self._transport.request(
+            operation="activateAlertWebhookSecret",
+            method="POST",
+            path="/alerts/webhooks/{}/activate-secret".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def test_alert_webhook(
+        self,
+        webhook: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> AlertWebhookTest:
+        """Send a verified webhook a signed test event (webhook.test), outside the feed.
+
+        Sent to its verified URL, under the challenges' turns and budget. A retry of the request is answered
+        the first's outcome, and sends nothing.
+
+        Needs ``compute:manage``.
+        """
+        return cast("AlertWebhookTest", await self._transport.request(
+            operation="testAlertWebhook",
+            method="POST",
+            path="/alerts/webhooks/{}/test".format(_p(webhook)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     async def get_service_source(
         self,
         service: str,
@@ -6534,6 +8516,245 @@ class AsyncApi:
             result="json",
             headers=None,
             idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_preview_deployments(
+        self,
+        service: str,
+        *,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> PreviewPage:
+        """Preview deployments for open pull requests on the connected GitHub repository.
+
+        The service's previews of its repository's open pull requests, by number: each judged, or with a
+        preview made. Turned on with the source's previews.
+
+        Needs ``compute:read``.
+        """
+        return cast("PreviewPage", await self._transport.request(
+            operation="listPreviewDeployments",
+            method="GET",
+            path="/services/{}/previews".format(_p(service)),
+            query={"cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def destroy_preview_deployment(
+        self,
+        service: str,
+        pull_request: int,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Operation:
+        """Destroy a preview before its pull request closes.
+
+        Removes the preview until the pull request's next push, which makes it again. 404 when the pull
+        request has no preview made.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("Operation", await self._transport.request(
+            operation="destroyPreviewDeployment",
+            method="DELETE",
+            path="/services/{}/previews/{}".format(_p(service), _p(pull_request)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="operation",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_service_vulnerabilities(
+        self,
+        service: str,
+        *,
+        deployment: Optional[str] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> VulnerabilityPage:
+        """The known vulnerabilities in the packages a service's deployment runs, newest first.
+
+        Each build lists the packages of the image it made (its SBOM): the operating system's (Debian,
+        Alpine), the npm packages installed or locked (package-lock, pnpm, yarn and Deno lockfiles), and the
+        Go modules of Go executables. Each package is matched against published advisories (OSV, which carries
+        GitHub's, Go's, Debian's and Alpine's) when the build ends and again whenever a new or changed
+        advisory names it; each match is one item. With no deployment named, the deployment the service runs
+        is read. An empty list is as good as its sbom.state (a partial SBOM's notes say what was not read;
+        unavailable: nothing was) and its advisories_updated_at. A cursor pages within the deployment its
+        first page read. A service whose vulnerabilities alert raises the vulnerability alert (GET /alerts).
+
+        Needs ``compute:read``.
+        """
+        return cast("VulnerabilityPage", await self._transport.request(
+            operation="listServiceVulnerabilities",
+            method="GET",
+            path="/services/{}/vulnerabilities".format(_p(service)),
+            query={"deployment": deployment, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def search_traces(
+        self,
+        *,
+        workload: Optional[str] = None,
+        since: Optional[str] = None,
+        min_duration_ms: Optional[int] = None,
+        status: Optional[Literal["ok", "error"]] = None,
+        cursor: Optional[str] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SearchTracesResponse:
+        """Search the environment's traces of the last seven days, newest first.
+
+        Traces' summaries, newest first by when Impulse first took one of their spans. Workloads send
+        OpenTelemetry spans (OTLP over HTTP) to their host, as the variables Impulse sets at their start tell
+        them; traces are kept seven days. A filter that matches few traces may answer a page shorter than
+        `limit`, even an empty one, with a `next_cursor` to go on from where it stopped: the list ends at a
+        page whose `next_cursor` is null.
+
+        Needs ``compute:read``.
+        """
+        return cast("SearchTracesResponse", await self._transport.request(
+            operation="searchTraces",
+            method="GET",
+            path="/traces",
+            query={"workload": workload, "since": since, "min_duration_ms": min_duration_ms, "status": status, "cursor": cursor, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_trace(
+        self,
+        trace_id: str,
+        *,
+        format: Optional[Literal["otlp"]] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Union[Trace, OtlpTracesData]:
+        """One trace with its spans.
+
+        The trace's summary and its spans, by start: at most 2,000 spans and 8 MiB of span data, past 131,072
+        attribute values (each element of an array or a list counted) the rest of the spans without their
+        attributes, events and links; `truncated` when spans were left out or cut as they were kept or as they
+        are read here. With `format=otlp`, the spans as OpenTelemetry's JSON (a `TracesData`, every resource
+        and scope as it was kept), for tools that read it; the header `Impulse-Trace-Truncated` then says
+        whether spans were left out. Only this environment's spans are read: another environment's spans of
+        the same trace ID are never among them.
+
+        Needs ``compute:read``.
+        """
+        return cast("Union[Trace, OtlpTracesData]", await self._transport.request(
+            operation="getTrace",
+            method="GET",
+            path="/traces/{}".format(_p(trace_id)),
+            query={"format": format},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_tracing(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Tracing:
+        """Whether the environment keeps its workloads' traces, at what sample ratio, where it exports them, and
+        today's use.
+
+        Needs ``compute:read``.
+        """
+        return cast("Tracing", await self._transport.request(
+            operation="getTracing",
+            method="GET",
+            path="/observability/tracing",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def set_tracing(
+        self,
+        body: TracingChange,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Tracing:
+        """Turn tracing on or off, set its sample ratio, or export its traces to a collector of the customer's
+        own.
+
+        Each member left out is as it is. Off stops keeping running workloads' spans at once. On, or a new
+        ratio, reaches each workload as it next starts (a restart or a deployment): `state.awaiting_restart`
+        counts the running instances that started while tracing was off. An export sends every span kept from
+        then on to the collector, as it is kept (redacted, within the day's units), within a minute or so, at
+        least once (a batch may be sent again after the export is set again mid-request, or the server
+        restarts). Set, it is sent a test export of no spans with its headers, and refused (`invalid_params`
+        at `export.endpoint`: `unreachable`, or `refused` with the collector's status; `too_large` at
+        `export.headers`) unless the collector takes it; an environment's exports are tested at most 6 times
+        in a clock minute, and a test while another is under way may be refused (`rate_limited`). A 413 halves
+        a batch, and later batches are no larger until the export is set again. Set again (after a stop, or to
+        change it), it sends again from where it stopped, up to an hour back; null removes it. A suspended
+        environment can turn tracing off and remove its export, neither turn tracing on nor set an export.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Tracing", await self._transport.request(
+            operation="setTracing",
+            method="PUT",
+            path="/observability/tracing",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
             timeout=timeout,
             extra_headers=extra_headers,
         ))

@@ -1,17 +1,18 @@
-# ImpulseCompute SDKs
+# ImpulseCompute CLI, Skill & SDKs
 
-Client libraries for ImpulseCompute, which runs apps, jobs and sandboxes, each in a microVM of its own. The
-`impulse-compute` command-line tool joins them here with its first release.
+Official command-line tool, MCP server, agent skill, and TypeScript/Python SDKs for **ImpulseCompute** — managed web services, workers, scheduled jobs, Edge Functions, and code sandboxes, each isolated in its own Firecracker microVM.
 
-| Path | Package | Install |
+| Surface | Package / Target | Install |
 |---|---|---|
-| [`sdk/typescript`](sdk/typescript) | [`@impulsehosting/compute`](https://www.npmjs.com/package/@impulsehosting/compute) on npm | `npm install @impulsehosting/compute` |
-| [`sdk/python`](sdk/python) | [`impulse-compute`](https://pypi.org/project/impulse-compute/) on PyPI | `pip install impulse-compute` |
+| **CLI & MCP Server** (`cmd/impulse-compute`) | Linux & macOS (`amd64`, `arm64`) | `curl -fsSL https://github.com/ImpulseHosting/impulse-compute-cli/releases/latest/download/install.sh \| sh` |
+| **CLI via Go** (`cmd/impulse-compute`) | Go 1.26+ | `go install github.com/ImpulseHosting/impulse-compute-cli/cmd/impulse-compute@latest` |
+| **TypeScript SDK** ([`sdk/typescript`](sdk/typescript)) | [`@impulsehosting/compute`](https://www.npmjs.com/package/@impulsehosting/compute) | `npm install @impulsehosting/compute` |
+| **Python SDK** ([`sdk/python`](sdk/python)) | [`impulse-compute`](https://pypi.org/project/impulse-compute/) | `pip install impulse-compute` |
+| **Agent Skill & Plugin** ([`skills/impulse-compute`](skills/impulse-compute)) | Claude Code / MCP / Agent Skill | `.claude-plugin` & `skills/impulse-compute` |
 
-Each SDK's README shows how to start. Both are under the MIT license ([LICENSE](LICENSE)).
+Everything in this repository is MIT-licensed ([LICENSE](LICENSE)).
 
-## Releases
+## Releases & Provenance
 
-A tag `sdk-vX.Y.Z` on `main` publishes both packages at that version. The release workflow
-(`.github/workflows/sdk-release.yml`) proves itself to npm and PyPI with GitHub's OpenID Connect token (trusted
-publishing), so no publishing token is kept anywhere, and npm records each version's provenance.
+- **CLI (`vX.Y.Z`):** Built reproducibly in `.github/workflows/cli-release.yml` with keyless Sigstore build provenance attestations (`gh attestation verify <archive> --owner ImpulseHosting`).
+- **SDKs (`sdk-vX.Y.Z`):** Published in `.github/workflows/sdk-release.yml` directly to npm and PyPI via GitHub OpenID Connect Trusted Publishing (no long-lived registry tokens, full npm provenance).

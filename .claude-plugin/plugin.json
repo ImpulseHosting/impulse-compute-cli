@@ -1,0 +1,29 @@
+{
+  "name": "impulse-compute",
+  "displayName": "ImpulseCompute",
+  "version": "0.2.0",
+  "description": "Deploy services, run jobs and use code sandboxes on ImpulseCompute: the impulse-compute skill, and the CLI's MCP server with the key the CLI's login saved.",
+  "author": {
+    "name": "Impulse Hosting",
+    "url": "https://github.com/ImpulseHosting"
+  },
+  "homepage": "https://github.com/ImpulseHosting/impulse-compute-cli",
+  "repository": "https://github.com/ImpulseHosting/impulse-compute-cli",
+  "license": "MIT",
+  "keywords": [
+    "impulse",
+    "compute",
+    "deploy",
+    "sandbox",
+    "microvm",
+    "mcp"
+  ],
+  "mcpServers": {
+    "impulse-compute": {
+      "command": "impulse-compute",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

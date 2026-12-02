@@ -1,6 +1,6 @@
 {
   "name": "@impulsehosting/compute",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "The ImpulseCompute SDK: sandboxes, commands, files and previews over the Compute API.",
   "license": "MIT",
   "repository": {
