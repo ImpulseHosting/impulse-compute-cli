@@ -73,11 +73,11 @@ func pack(ctx context.Context, path string, opts packOptions) (*packed, error) {
 	if real == "/" || (opts.home != "" && sameDir(real, opts.home)) {
 		return nil, usagef("refusing to deploy %s whole: deploy your project's directory", path)
 	}
-	names, subs, err := filesOf(ctx, real, opts.exclude, opts.skipDirs)
+	ig, err := loadIgnore(real)
 	if err != nil {
 		return nil, err
 	}
-	ig, err := loadIgnore(real)
+	names, subs, err := filesOf(ctx, real, opts.exclude, opts.skipDirs, ig)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func pack(ctx context.Context, path string, opts packOptions) (*packed, error) {
 // left out: in a git work tree, the files git lists (tracked, and untracked
 // but not ignored); outside one, every file but .git and node_modules.
 // Nothing under an excluded path goes.
-func filesOf(ctx context.Context, dir string, exclude []string, skipDirs map[string]bool) ([]string, []string, error) {
+func filesOf(ctx context.Context, dir string, exclude []string, skipDirs map[string]bool, ig *ignore) ([]string, []string, error) {
 	inside := func(p string) bool {
 		for _, x := range exclude {
 			if x != "" && (sameDir(p, x) || strings.HasPrefix(p, strings.TrimRight(x, string(filepath.Separator))+string(filepath.Separator))) {
@@ -150,6 +150,31 @@ func filesOf(ctx context.Context, dir string, exclude []string, skipDirs map[str
 				continue
 			}
 			names = append(names, n)
+		}
+		// Allow explicit `!pattern` re-includes in .impulseignore (e.g. !dist/ or
+		// !edge/public/**) to override .gitignore for prebuilt deploy assets while
+		// keeping every other gitignored file (.env, keys, node_modules) excluded.
+		if ig != nil && ig.hasNegations() {
+			igCmd := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ".")
+			var igOut bytes.Buffer
+			igCmd.Stdout = &igOut
+			if err := igCmd.Run(); err == nil {
+				for _, n := range strings.Split(igOut.String(), "\x00") {
+					if n == "" || seen[n] || n == ".git" || strings.HasPrefix(n, ".git/") {
+						continue
+					}
+					if !ig.explicitlyIncluded(n) {
+						continue
+					}
+					full := filepath.Join(dir, filepath.FromSlash(n))
+					st, err := os.Lstat(full)
+					if err != nil || st.IsDir() || inside(full) || underSkipped(n, skipDirs) {
+						continue
+					}
+					seen[n] = true
+					names = append(names, n)
+				}
+			}
 		}
 		return names, subs, nil
 	}

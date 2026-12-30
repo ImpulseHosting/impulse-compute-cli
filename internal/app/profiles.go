@@ -10,18 +10,50 @@ import (
 	"strings"
 
 	"github.com/ImpulseHosting/impulse-compute-cli/internal/compute"
+	"github.com/ImpulseHosting/impulse-compute-cli/internal/platform"
 )
 
 // A profile is an API's URL and an environment there, saved by login; its
 // key is kept apart, in a file only its owner can read (C6-02 §6).
 
+// profileEnvironment stores Compute environment metadata and/or the default
+// Platform environment slot. It unmarshals either an object or a plain slot string
+// for backwards compatibility.
+type profileEnvironment struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	Slot string `json:"slot,omitempty"`
+}
+
+func (e *profileEnvironment) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var slot string
+		if err := json.Unmarshal(data, &slot); err != nil {
+			return err
+		}
+		e.Slot = slot
+		return nil
+	}
+	type rawProfileEnvironment profileEnvironment
+	var raw rawProfileEnvironment
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*e = profileEnvironment(raw)
+	return nil
+}
+
 // profile is a saved login, without its key.
 type profile struct {
-	APIURL      string `json:"api_url"`
-	Environment struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"environment"`
+	APIURL         string             `json:"api_url,omitempty"`
+	PlatformAPIURL string             `json:"platform_api_url,omitempty"`
+	ProjectID      string             `json:"project_id,omitempty"`
+	OrgID          string             `json:"org_id,omitempty"`
+	Environment    profileEnvironment `json:"environment"`
 }
 
 // config is config.json: the profiles and the default one.
@@ -155,7 +187,7 @@ func (a *app) resolve() (*target, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := or(a.profile, or(a.env.Getenv("COMPUTE_PROFILE"), cfg.Default))
+	name := or(a.profile, or(a.env.Getenv("COMPUTE_PROFILE"), or(a.env.Getenv("IMPULSE_PROFILE"), cfg.Default)))
 	if name == "" {
 		return nil, usagef("no key: run impulse-compute login, or set COMPUTE_API_KEY")
 	}
@@ -202,4 +234,148 @@ func (a *app) clientFor(apiURL, key string) (*compute.Client, error) {
 		return nil, usagef("%v", err)
 	}
 	return c, nil
+}
+
+// platformEnvKey returns IMPULSE_PLATFORM_API_KEY, falling back to IMPULSE_API_KEY.
+func (a *app) platformEnvKey() string {
+	return or(a.env.Getenv("IMPULSE_PLATFORM_API_KEY"), a.env.Getenv("IMPULSE_API_KEY"))
+}
+
+// platformEnvURL returns IMPULSE_PLATFORM_API_URL, falling back to IMPULSE_API_URL.
+func (a *app) platformEnvURL() string {
+	return or(a.env.Getenv("IMPULSE_PLATFORM_API_URL"), a.env.Getenv("IMPULSE_API_URL"))
+}
+
+// isCloudShell reports whether both Platform and Compute API keys are already
+// pre-wired in the process environment (e.g., inside an Impulse CloudShell VM).
+func (a *app) isCloudShell() bool {
+	return a.platformEnvKey() != "" && a.env.Getenv("COMPUTE_API_KEY") != ""
+}
+
+// platformTarget describes where Platform API calls go and with which key/context.
+type platformTarget struct {
+	apiURL     string
+	key        string
+	profile    string // empty when key comes from IMPULSE_PLATFORM_API_KEY / IMPULSE_API_KEY
+	projectID  string
+	orgID      string
+	envSlot    string
+	cloudShell bool
+}
+
+// resolvePlatform finds the Platform API key and active project/environment context.
+func (a *app) resolvePlatform() (*platformTarget, error) {
+	pt, ok, err := a.findPlatformTarget()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, usagef("no platform API key: set IMPULSE_PLATFORM_API_KEY (or IMPULSE_API_KEY) or run %s login --platform", a.prog())
+	}
+	return pt, nil
+}
+
+// findPlatformTarget looks up Platform credentials without failing when none are configured.
+func (a *app) findPlatformTarget() (*platformTarget, bool, error) {
+	if k := a.platformEnvKey(); k != "" {
+		var profileProject, profileOrg, profileSlot string
+		if cfg, _, err := a.loadConfig(); err == nil {
+			pname := or(a.profile, or(a.env.Getenv("IMPULSE_PROFILE"), or(a.env.Getenv("COMPUTE_PROFILE"), cfg.Default)))
+			if p, ok := cfg.Profiles[pname]; ok {
+				profileProject = p.ProjectID
+				profileOrg = p.OrgID
+				profileSlot = p.Environment.Slot
+			}
+		}
+		u := strings.TrimRight(or(a.platformEnvURL(), platform.DefaultBaseURL), "/")
+		return &platformTarget{
+			apiURL:     u,
+			key:        k,
+			projectID:  or(a.project, or(a.env.Getenv("IMPULSE_PROJECT_ID"), profileProject)),
+			orgID:      or(a.env.Getenv("IMPULSE_ORG_ID"), profileOrg),
+			envSlot:    or(a.envSlot, or(a.env.Getenv("IMPULSE_ENV"), profileSlot)),
+			cloudShell: a.isCloudShell(),
+		}, true, nil
+	}
+	cfg, dir, err := a.loadConfig()
+	if err != nil {
+		return nil, false, err
+	}
+	name := or(a.profile, or(a.env.Getenv("IMPULSE_PROFILE"), or(a.env.Getenv("COMPUTE_PROFILE"), cfg.Default)))
+	if name == "" {
+		return nil, false, nil
+	}
+	p, ok := cfg.Profiles[name]
+	if !ok {
+		if a.profile != "" {
+			return nil, false, usagef("no profile %q: run %s login --platform --profile %s", name, a.prog(), name)
+		}
+		return nil, false, nil
+	}
+	keys, err := loadKeys(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	k := keys[name+":platform"]
+	if k == "" {
+		return nil, false, nil
+	}
+	u := strings.TrimRight(or(p.PlatformAPIURL, or(a.platformEnvURL(), platform.DefaultBaseURL)), "/")
+	return &platformTarget{
+		apiURL:    u,
+		key:       k,
+		profile:   name,
+		projectID: or(a.project, or(a.env.Getenv("IMPULSE_PROJECT_ID"), p.ProjectID)),
+		orgID:     or(a.env.Getenv("IMPULSE_ORG_ID"), p.OrgID),
+		envSlot:   or(a.envSlot, or(a.env.Getenv("IMPULSE_ENV"), p.Environment.Slot)),
+	}, true, nil
+}
+
+// platformClient constructs a Platform API client from the resolved target.
+func (a *app) platformClient() (*platform.Client, *platformTarget, error) {
+	t, err := a.resolvePlatform()
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := a.platformClientFor(t.apiURL, t.key)
+	return c, t, err
+}
+
+// tryPlatformClient constructs a Platform API client if Platform credentials are
+// configured; returns (nil, nil, false, nil) when unconfigured.
+func (a *app) tryPlatformClient() (*platform.Client, *platformTarget, bool, error) {
+	t, ok, err := a.findPlatformTarget()
+	if err != nil || !ok {
+		return nil, nil, false, err
+	}
+	c, err := a.platformClientFor(t.apiURL, t.key)
+	if err != nil {
+		return nil, nil, true, err
+	}
+	return c, t, true, nil
+}
+
+func (a *app) platformClientFor(apiURL, key string) (*platform.Client, error) {
+	opts := []platform.Option{
+		platform.WithAPIKey(key),
+		platform.WithBaseURL(apiURL),
+		platform.WithUserAgent(or(a.agent, a.prog()) + "/" + a.env.Version),
+	}
+	hc := a.env.HTTPClient
+	if a.debug {
+		hc = a.debugClient(hc)
+	}
+	if hc != nil {
+		opts = append(opts, platform.WithHTTPClient(hc))
+	}
+	c, err := platform.New(opts...)
+	if err != nil {
+		return nil, usagef("%v", err)
+	}
+	return c, nil
+}
+
+// activeProfileName returns the resolved profile name (or "default" when none saved).
+func (a *app) activeProfileName(cfg *config) string {
+	return or(a.profile, or(a.env.Getenv("IMPULSE_PROFILE"), or(a.env.Getenv("COMPUTE_PROFILE"), or(cfg.Default, "default"))))
 }

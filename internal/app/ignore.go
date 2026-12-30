@@ -136,3 +136,42 @@ func (ig *ignore) decide(path string, dir bool) bool {
 	}
 	return out
 }
+
+// hasNegations reports whether .impulseignore carries any explicit `!`
+// re-include rules (used to allow overriding .gitignore for prebuilt assets
+// like !dist/ or !edge/public/** without weakening default .gitignore safety).
+func (ig *ignore) hasNegations() bool {
+	if ig == nil {
+		return false
+	}
+	for _, r := range ig.rules {
+		if r.negate {
+			return true
+		}
+	}
+	return false
+}
+
+// explicitlyIncluded reports whether a git-ignored path is explicitly
+// re-included by a `!` rule in .impulseignore (matching either the file itself
+// or an ancestor directory) and not subsequently re-excluded by .impulseignore.
+func (ig *ignore) explicitlyIncluded(path string) bool {
+	if ig == nil || len(ig.rules) == 0 || ig.match(path) {
+		return false
+	}
+	parts := strings.Split(path, "/")
+	for _, r := range ig.rules {
+		if !r.negate {
+			continue
+		}
+		if !r.dirOnly && r.re.MatchString(path) {
+			return true
+		}
+		for i := 1; i < len(parts); i++ {
+			if r.re.MatchString(strings.Join(parts[:i], "/")) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -190,6 +190,7 @@ Every command also takes the global flags:
 
 - ` + "`--profile NAME`" + `: the login profile to use (else ` + "`COMPUTE_PROFILE`" + `, else the default one)
 - ` + "`--api URL`" + `: the Compute API's URL (a profile remembers its own)
+- ` + "`--project ID`" + `: the Platform project ID or slug (else ` + "`IMPULSE_PROJECT_ID`" + ` or active profile)
 - ` + "`--json`" + `: answer in JSON (one object per result or event), for scripts and agents
 - ` + "`--debug`" + `: show each API call (method, path, status, request ID)
 
@@ -492,7 +493,7 @@ func TestTheSkillsCommandsAreTheCLIs(t *testing.T) {
 					break
 				}
 				words = words[1:]
-				if (g == "profile" || g == "api") && !inline {
+				if (g == "profile" || g == "api" || g == "project") && !inline {
 					words = words[min(1, len(words)):]
 				}
 			}

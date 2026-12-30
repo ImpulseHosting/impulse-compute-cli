@@ -103,6 +103,9 @@ type domainAddIn struct {
 }
 
 func (s *mcpServer) domainAdd(ctx context.Context, _ *mcp.CallToolRequest, in domainAddIn) (*mcp.CallToolResult, domainOut, error) {
+	if err := s.checkPinnedComputeGlobal("domain_add"); err != nil {
+		return nil, domainOut{}, err
+	}
 	body := compute.DomainCreate{Hostname: in.Hostname}
 	if in.Service != "" {
 		body.Service = &in.Service
@@ -119,6 +122,9 @@ type domainCheckIn struct {
 }
 
 func (s *mcpServer) domainCheck(ctx context.Context, _ *mcp.CallToolRequest, in domainCheckIn) (*mcp.CallToolResult, domainOut, error) {
+	if err := s.checkPinnedComputeGlobal("domain_check"); err != nil {
+		return nil, domainOut{}, err
+	}
 	d, err := s.c.CheckDomain(ctx, in.Domain)
 	if err != nil {
 		return nil, domainOut{}, toolError(err)

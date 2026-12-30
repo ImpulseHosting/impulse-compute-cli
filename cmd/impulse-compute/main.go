@@ -6,6 +6,8 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 
 	"github.com/ImpulseHosting/impulse-compute-cli/internal/app"
 )
@@ -21,7 +23,12 @@ func main() {
 		<-ctx.Done()
 		stop()
 	}()
+	prog := "impulse-compute"
+	if len(os.Args) > 0 && strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") == "impulse" {
+		prog = "impulse"
+	}
 	code := app.Main(ctx, app.Env{
+		Program:  prog,
 		Args:     os.Args[1:],
 		Stdin:    os.Stdin,
 		Stdout:   os.Stdout,

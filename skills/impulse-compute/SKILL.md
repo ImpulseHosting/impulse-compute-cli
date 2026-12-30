@@ -4,7 +4,7 @@ description: Deploy and run web services, workers, jobs, Supabase-style edge fun
 license: MIT
 metadata:
   author: ImpulseHosting
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # ImpulseCompute

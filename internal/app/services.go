@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ImpulseHosting/impulse-compute-cli/internal/compute"
@@ -26,18 +28,26 @@ func (a *app) sub(name string, args []string, subs map[string]func([]string) err
 }
 
 func keys(m map[string]func([]string) error) string {
-	out := ""
-	for _, k := range []string{"list", "get", "add", "create", "source", "vulnerabilities", "set", "unset", "run", "exec", "cp", "ports", "expose", "check", "move", "destroy",
-		"delete", "remove", "rollback", "wait", "remote", "credential", "link", "installations", "repos", "unbind", "events", "webhook", "set-url",
-		"pause", "resume", "verify", "rotate", "activate", "test"} {
+	preferred := []string{"list", "get", "use", "add", "create", "source", "vulnerabilities", "set", "unset", "run", "exec", "cp", "ports", "expose", "check", "move", "destroy",
+		"delete", "remove", "rm", "rollback", "wait", "remote", "credential", "link", "installations", "repos", "unbind", "events", "webhook", "set-url",
+		"pause", "resume", "verify", "rotate", "activate", "test"}
+	seen := make(map[string]bool, len(m))
+	var parts []string
+	for _, k := range preferred {
 		if _, ok := m[k]; ok {
-			if out != "" {
-				out += ", "
-			}
-			out += k
+			parts = append(parts, k)
+			seen[k] = true
 		}
 	}
-	return out
+	var rest []string
+	for k := range m {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	parts = append(parts, rest...)
+	return strings.Join(parts, ", ")
 }
 
 func (a *app) services(args []string) error {
@@ -96,6 +106,36 @@ func (a *app) services(args []string) error {
 			}
 			fmt.Fprintf(a.out(), "%s (%s): %s, %s\n", s.Name, s.ID, s.Kind, s.State)
 			fmt.Fprintf(a.out(), "deployment: %s\nurl: %s\n", or(str(s.CurrentDeployment), "none"), or(str(s.URL), "none"))
+			if len(s.Bindings) > 0 {
+				fmt.Fprintln(a.out(), "bindings:")
+				for _, b := range s.Bindings {
+					var parts []string
+					if b.Access != "" {
+						parts = append(parts, "access="+b.Access)
+					}
+					if b.Prefix != nil && *b.Prefix != "" {
+						parts = append(parts, "prefix="+*b.Prefix)
+					}
+					if b.Previews != nil {
+						if *b.Previews {
+							parts = append(parts, "previews=on")
+						} else {
+							parts = append(parts, "previews=off")
+						}
+					}
+					if b.Generation != "" {
+						parts = append(parts, "gen="+b.Generation)
+					}
+					if b.Stale {
+						parts = append(parts, "stale")
+					}
+					if len(parts) > 0 {
+						fmt.Fprintf(a.out(), "  - %s (%s)\n", b.Binding, strings.Join(parts, ", "))
+					} else {
+						fmt.Fprintf(a.out(), "  - %s\n", b.Binding)
+					}
+				}
+			}
 			return nil
 		},
 		"create": func(args []string) error {

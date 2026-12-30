@@ -3,8 +3,8 @@
 # verifying the archive's SHA-256 against SHA256SUMS before installing.
 #
 # Usage:
-#   curl -fsSL https://github.com/ImpulseHosting/impulse-compute-cli/releases/latest/download/install.sh | sh
-#   IMPULSE_COMPUTE_VERSION=0.2.0 INSTALL_DIR=/usr/local/bin sh install.sh
+#   curl -fsSL https://impulsecompute.io/install.sh | sh
+#   IMPULSE_COMPUTE_VERSION=0.3.0 INSTALL_DIR=/usr/local/bin sh install.sh
 set -eu
 
 REPO="ImpulseHosting/impulse-compute-cli"
@@ -67,9 +67,10 @@ fi
 tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "$tmp/impulse-compute" "$INSTALL_DIR/impulse-compute"
+ln -sf "$INSTALL_DIR/impulse-compute" "$INSTALL_DIR/impulse"
 
-echo "Installed impulse-compute $ver ($os/$arch) to $INSTALL_DIR/impulse-compute"
+echo "Installed impulse-compute $ver ($os/$arch) to $INSTALL_DIR/impulse-compute (alias: $INSTALL_DIR/impulse)"
 case ":${PATH:-}:" in
   *":$INSTALL_DIR:"*) ;;
-  *) echo "Note: add $INSTALL_DIR to your PATH to run impulse-compute directly." ;;
+  *) echo "Note: add $INSTALL_DIR to your PATH to run impulse or impulse-compute directly." ;;
 esac

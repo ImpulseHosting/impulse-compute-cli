@@ -717,6 +717,9 @@ func (s *mcpServer) computeDeploy(ctx context.Context, _ *mcp.CallToolRequest, i
 	if in.Service == "" {
 		return nil, deployOut{}, errors.New("service names the service to deploy to")
 	}
+	if err := s.checkPinnedComputeService("deploy", in.Service); err != nil {
+		return nil, deployOut{}, err
+	}
 	if _, err := s.c.GetService(ctx, in.Service); err != nil {
 		var e *compute.Error
 		if !errors.As(err, &e) || e.Status != 404 {
@@ -867,6 +870,9 @@ func operationOf(op *compute.Operation) operationOut {
 }
 
 func (s *mcpServer) computeRollback(ctx context.Context, _ *mcp.CallToolRequest, in rollbackIn) (*mcp.CallToolResult, operationOut, error) {
+	if err := s.checkPinnedComputeService("rollback", in.Service); err != nil {
+		return nil, operationOut{}, err
+	}
 	to := in.Deployment
 	if to == "" {
 		var err error
@@ -1002,6 +1008,9 @@ type jobRunOut struct {
 }
 
 func (s *mcpServer) computeJobRun(ctx context.Context, _ *mcp.CallToolRequest, in jobRunIn) (*mcp.CallToolResult, jobRunOut, error) {
+	if err := s.checkPinnedComputeService("job", in.Job); err != nil {
+		return nil, jobRunOut{}, err
+	}
 	body := &compute.JobRunStart{}
 	if len(in.Args) > 0 {
 		body.Args = in.Args
@@ -1084,6 +1093,9 @@ type envSetOut struct {
 }
 
 func (s *mcpServer) computeEnvSet(ctx context.Context, _ *mcp.CallToolRequest, in envSetIn) (*mcp.CallToolResult, envSetOut, error) {
+	if err := s.checkPinnedComputeService("env", in.Scope); err != nil {
+		return nil, envSetOut{}, err
+	}
 	if in.Value == "" && !in.AllowEmpty {
 		return nil, envSetOut{}, errors.New("value is empty: give allow_empty to set an empty value")
 	}

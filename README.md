@@ -6,8 +6,9 @@ Official command-line tool, MCP server, agent skill, and TypeScript/Python SDKs 
 
 | Surface | Package / Target | Install |
 |---|---|---|
-| **CLI & MCP Server** (`cmd/impulse-compute`) | Linux & macOS (`amd64`, `arm64`) | `curl -fsSL https://github.com/ImpulseHosting/impulse-compute-cli/releases/latest/download/install.sh \| sh` |
-| **CLI via Go** (`cmd/impulse-compute`) | Go 1.26+ | `go install github.com/ImpulseHosting/impulse-compute-cli/cmd/impulse-compute@latest` |
+| **CLI & MCP Server** (`impulse` / `impulse-compute`) | Linux & macOS (`amd64`, `arm64`) | `curl -fsSL https://impulsecompute.io/install.sh \| sh` |
+| **CLI & MCP Server** (`impulse.exe` / `impulse-compute.exe`) | Windows (`amd64`, `arm64`) | `irm https://impulsecompute.io/install.ps1 \| iex` |
+| **CLI via Go** (`cmd/impulse`, `cmd/impulse-compute`) | Go 1.26+ | `go install github.com/ImpulseHosting/impulse-compute-cli/cmd/impulse@latest` |
 | **TypeScript SDK** ([`sdk/typescript`](sdk/typescript)) | [`@impulsehosting/compute`](https://www.npmjs.com/package/@impulsehosting/compute) | `npm install @impulsehosting/compute` |
 | **Python SDK** ([`sdk/python`](sdk/python)) | [`impulse-compute`](https://pypi.org/project/impulse-compute/) | `pip install impulse-compute` |
 | **Agent Skill & Plugin** ([`skills/impulse-compute`](skills/impulse-compute)) | Claude Code / MCP / Agent Skill | `.claude-plugin` & `skills/impulse-compute` |

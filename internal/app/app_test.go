@@ -301,6 +301,25 @@ func TestPack(t *testing.T) {
 	if got := strings.Join(p3.files, " "); got != ".gitignore .impulseignore bin/run escape main.js package.json" {
 		t.Fatalf("in git: %s", got)
 	}
+	// Explicit `!` re-includes in .impulseignore override .gitignore for prebuilt
+	// assets (e.g. !dist/) while keeping unrelated gitignored secrets (.env) out.
+	write(".gitignore", "server.js\nnode_modules/\ndist/\n.env\n", 0o644)
+	write(".env", "SECRET=never-pack\n", 0o644)
+	write("dist/index.html", "<h1>built</h1>\n", 0o644)
+	write("dist/secret.tmp", "skip\n", 0o644)
+	write(".impulseignore", "*.log\n!dist/\n*.tmp\n", 0o644)
+	p4, err := pack(ctx, dir, packOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p4.close()
+	got4 := strings.Join(p4.files, " ")
+	if !strings.Contains(got4, "dist/index.html") {
+		t.Fatalf("expected !dist/ to override .gitignore, got: %s", got4)
+	}
+	if strings.Contains(got4, ".env") || strings.Contains(got4, "dist/secret.tmp") || strings.Contains(got4, "server.js") {
+		t.Fatalf("gitignored/excluded files leaked into archive: %s", got4)
+	}
 }
 
 func p1Time() time.Time { return time.Unix(1_700_000_000, 0) }

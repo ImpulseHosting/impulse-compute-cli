@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/ImpulseHosting/impulse-compute-cli/internal/compute"
+	"github.com/ImpulseHosting/impulse-compute-cli/internal/platform"
 )
 
 // Exit codes (C6-02 §5): stable, for scripts and agents.
@@ -58,11 +59,13 @@ func (p *passthrough) Error() string { return fmt.Sprintf("exit %d", p.code) }
 // its status only after (quota_exceeded comes as 409 and as 429).
 func exitCode(err error) int {
 	var (
-		u  *usageError
-		o  *outcome
-		p  *passthrough
-		e  *compute.Error
-		ce *compute.ConnectionError
+		u   *usageError
+		o   *outcome
+		p   *passthrough
+		e   *compute.Error
+		ce  *compute.ConnectionError
+		pe  *platform.Error
+		pce *platform.ConnectionError
 	)
 	switch {
 	case err == nil:
@@ -73,7 +76,7 @@ func exitCode(err error) int {
 		return o.code
 	case errors.As(err, &u):
 		return exitUsage
-	case errors.As(err, &ce):
+	case errors.As(err, &ce), errors.As(err, &pce):
 		// Before the context errors: a call's own timeout, or a network's,
 		// is no answer, never the caller's interrupt or deadline.
 		return exitNoAnswer
@@ -95,6 +98,18 @@ func exitCode(err error) int {
 			return exitTryLater
 		}
 		return exitError
+	case errors.As(err, &pe):
+		switch {
+		case pe.Status == 401 || pe.Status == 403:
+			return exitKey
+		case pe.Status == 404 || pe.Status == 410:
+			return exitNotFound
+		case pe.Status == 400 || pe.Status == 409 || pe.Status == 412 || pe.Status == 422:
+			return exitRefused
+		case pe.Status == 429 || pe.Status == 502 || pe.Status == 503 || pe.Status == 504:
+			return exitTryLater
+		}
+		return exitError
 	}
 	return exitError
 }
@@ -110,7 +125,7 @@ func (a *app) finish(err error) int {
 	case a.json:
 		a.event("error", map[string]any{"message": err.Error(), "exit_code": code, "detail": errorDetail(err)})
 	default:
-		fmt.Fprintf(a.env.Stderr, "impulse-compute: %s\n", err)
+		fmt.Fprintf(a.env.Stderr, "%s: %s\n", a.prog(), err)
 	}
 	return code
 }
@@ -118,9 +133,14 @@ func (a *app) finish(err error) int {
 // errorDetail is an API error's fields, for --json.
 func errorDetail(err error) map[string]any {
 	var e *compute.Error
-	if !errors.As(err, &e) {
-		return nil
+	if errors.As(err, &e) {
+		return map[string]any{"status": e.Status, "code": e.Code, "detail": e.Detail, "request_id": e.RequestID,
+			"invalid_params": e.InvalidParams, "retryable": e.Retryable}
 	}
-	return map[string]any{"status": e.Status, "code": e.Code, "detail": e.Detail, "request_id": e.RequestID,
-		"invalid_params": e.InvalidParams, "retryable": e.Retryable}
+	var pe *platform.Error
+	if errors.As(err, &pe) {
+		return map[string]any{"status": pe.Status, "code": pe.Code, "detail": pe.Message, "request_id": pe.RequestID,
+			"retryable": pe.Retryable}
+	}
+	return nil
 }

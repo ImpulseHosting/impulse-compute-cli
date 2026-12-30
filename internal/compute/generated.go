@@ -444,6 +444,8 @@ type DeploymentGit struct {
 type DeploymentCreate struct {
 	Source  Source  `json:"source"`
 	Message *string `json:"message,omitempty"`
+	// Slot: Target deployment slot: `production` (default) or `staging`.
+	Slot *string `json:"slot,omitempty"`
 	// Trigger: How the request says it was made, recorded as the deployment's trigger. The client's
 	// word, never used to authorize anything. Default: `api`
 	Trigger *string `json:"trigger,omitempty"`
