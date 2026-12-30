@@ -164,3 +164,49 @@ def status_of(code: str) -> int:
         "rate_limited": 429,
         "service_unavailable": 503,
     }.get(code, 500)
+
+
+class PlatformError(ImpulseComputeError):
+    """The Platform API answered with an error (or ``unexpected_response`` when the answer was not valid JSON)."""
+
+    def __init__(
+        self,
+        *,
+        status: int,
+        code: str,
+        title: str,
+        detail: Optional[str] = None,
+        request_id: Optional[str] = None,
+        retryable: bool = False,
+        retry_after: Optional[float] = None,
+        problem: Optional[Mapping[str, Any]] = None,
+        attempts: int = 1,
+    ) -> None:
+        where = ", ".join(x for x in (str(status), f"request {request_id}" if request_id else "") if x)
+        super().__init__(f"{code}: {detail or title} ({where})")
+        self.status = status
+        self.code = code
+        self.title = title
+        self.detail = detail
+        self.request_id = request_id
+        self.retryable = retryable
+        self.retry_after = retry_after
+        self.problem = dict(problem) if problem is not None else None
+        self.attempts = attempts
+
+
+class PlatformConnectionError(ImpulseComputeError):
+    """The Platform API could not be reached, or did not answer in time, after the call's retries."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        request_id: Optional[str] = None,
+        attempts: int = 1,
+        timed_out: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.request_id = request_id
+        self.attempts = attempts
+        self.timed_out = timed_out

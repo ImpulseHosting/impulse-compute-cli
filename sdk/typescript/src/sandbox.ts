@@ -107,7 +107,7 @@ export class Sandbox {
     return this.info.labels ?? {};
   }
 
-  get expiresAt(): Date {
+  get expiresAt(): Date | undefined {
     return time(this.info.expires_at);
   }
 

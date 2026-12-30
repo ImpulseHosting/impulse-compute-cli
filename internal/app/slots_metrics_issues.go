@@ -23,7 +23,7 @@ func (a *app) slotsCmd(args []string) error {
 			if err != nil {
 				return err
 			}
-			res, err := c.GetServiceSlots(a.ctx, pos[0])
+			res, err := c.FetchServiceSlots(a.ctx, pos[0])
 			if err != nil {
 				return err
 			}
@@ -81,7 +81,7 @@ func (a *app) slotsCmd(args []string) error {
 			if *message != "" {
 				req.Message = message
 			}
-			op, err := c.PromoteStagingSlot(a.ctx, pos[0], req)
+			op, err := c.PromoteSlot(a.ctx, pos[0], req)
 			if err != nil {
 				return err
 			}
@@ -120,7 +120,7 @@ func (a *app) slotsCmd(args []string) error {
 			if err != nil {
 				return err
 			}
-			res, err := c.UpdateStagingSlot(a.ctx, pos[0], upd)
+			res, err := c.PatchStagingSlot(a.ctx, pos[0], upd)
 			if err != nil {
 				return err
 			}
@@ -145,7 +145,7 @@ func (a *app) slotsCmd(args []string) error {
 			if err != nil {
 				return err
 			}
-			op, err := c.ClearStagingSlot(a.ctx, pos[0])
+			op, err := c.DeleteStagingSlot(a.ctx, pos[0])
 			if err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func (a *app) slotsCmd(args []string) error {
 			if err != nil {
 				return err
 			}
-			op, err := c.SetServiceCanary(a.ctx, pos[0], compute.CanarySplitRequest{DeploymentID: *depID, Weight: *weight})
+			op, err := c.ApplyServiceCanary(a.ctx, pos[0], compute.CanarySplitRequest{DeploymentID: *depID, Weight: *weight})
 			if err != nil {
 				return err
 			}
@@ -194,7 +194,7 @@ func (a *app) metricsCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := c.GetServiceMetrics(a.ctx, pos[0], *rng, *slot)
+	res, err := c.FetchServiceMetrics(a.ctx, pos[0], *rng, *slot)
 	if err != nil {
 		return err
 	}
@@ -226,7 +226,7 @@ func (a *app) issuesCmd(args []string) error {
 			if err != nil {
 				return err
 			}
-			res, err := c.ListServiceIssues(a.ctx, pos[0], *state, *limit)
+			res, err := c.FetchServiceIssues(a.ctx, pos[0], *state, *limit)
 			if err != nil {
 				return err
 			}
@@ -259,7 +259,7 @@ func (a *app) setIssueState(cmd, state string, args []string) error {
 	if err != nil {
 		return err
 	}
-	it, err := c.UpdateServiceIssue(a.ctx, pos[0], pos[1], state)
+	it, err := c.PatchServiceIssue(a.ctx, pos[0], pos[1], state)
 	if err != nil {
 		return err
 	}

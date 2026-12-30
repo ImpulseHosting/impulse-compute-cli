@@ -156,7 +156,7 @@ type sandboxOut struct {
 }
 
 func sandboxOf(sb *compute.Sandbox) sandboxOut {
-	return sandboxOut{ID: sb.ID, Name: sb.Name, Template: sb.Template, State: sb.State, User: str(sb.User), ExpiresAt: sb.ExpiresAt,
+	return sandboxOut{ID: sb.ID, Name: sb.Name, Template: sb.Template, State: sb.State, User: str(sb.User), ExpiresAt: str(sb.ExpiresAt),
 		FirewallPolicy: str(sb.FirewallPolicy)}
 }
 

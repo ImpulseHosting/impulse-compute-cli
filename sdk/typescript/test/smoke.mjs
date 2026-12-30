@@ -1,10 +1,12 @@
-// A smoke test of the built package on whatever runtime runs it (Node, Deno, Bun): a sandbox made, a command
-// waited, a command streamed with input, and a file round trip, against a fake API.
+// A smoke test of the built package on whatever runtime runs it (Node, Deno, Bun): Compute, Platform, and Impulse
+// exports, a sandbox made, a command waited, a command streamed with input, a file round trip, and a Platform call
+// against a fake API.
 //   node test/smoke.mjs | deno run test/smoke.mjs | bun test/smoke.mjs
-import { Compute } from "../dist/esm/index.js";
+import { Compute, Impulse, Platform } from "../dist/esm/index.js";
 
 const sbx = { id: "sbx_01jz0000000000000000000000", name: "smoke", template: "base", state: "running", expires_at: "2026-11-01T12:00:00Z", created_at: "2026-11-01T11:00:00Z" };
 const exe = { id: "exe_01jz0000000000000000000000", state: "running", created_at: "2026-11-01T11:00:00Z" };
+const proj = { id: "proj_smoke", org_id: "org_smoke", name: "Smoke App", slug: "smoke-app", status: "active" };
 const files = new Map();
 const input = [];
 
@@ -14,9 +16,18 @@ function json(status, value) {
 
 async function fetch(url, init) {
   const u = new URL(url);
-  const path = u.pathname.replace("/compute/v1", "");
   const method = init?.method ?? "GET";
   const headers = new Headers(init?.headers);
+  if (u.pathname.startsWith("/v1/")) {
+    if (headers.get("authorization") !== "Bearer impk_smoke") {
+      return json(401, { error: "unauthorized", code: "unauthenticated" });
+    }
+    if (method === "GET" && u.pathname === "/v1/projects") {
+      return json(200, { projects: [proj] });
+    }
+    return json(404, { error: "not found", code: "not_found" });
+  }
+  const path = u.pathname.replace("/compute/v1", "");
   if (headers.get("authorization") !== "Bearer ck_smoke") {
     return json(401, { type: "about:blank", title: "unauthenticated", status: 401, code: "unauthenticated" });
   }
@@ -55,6 +66,23 @@ function check(ok, what) {
     throw new Error(`smoke: ${what}`);
   }
 }
+
+check(typeof Compute === "function", "Compute export");
+check(typeof Platform === "function", "Platform export");
+check(typeof Impulse === "function", "Impulse export");
+
+const platform = new Platform({ apiKey: "impk_smoke", baseUrl: "https://api.test", fetch });
+const projects = await platform.projects.list();
+check(projects.length === 1 && projects[0]?.id === proj.id, "Platform projects.list");
+
+const impulse = new Impulse({
+  platformApiKey: "impk_smoke",
+  platformBaseUrl: "https://api.test",
+  computeApiKey: "ck_smoke",
+  computeBaseUrl: "https://api.test/compute/v1",
+  fetch,
+});
+check(Boolean(impulse.compute) && (await impulse.platform.projects.list())[0]?.slug === proj.slug, "Impulse unified facade");
 
 const compute = new Compute({ apiKey: "ck_smoke", baseUrl: "https://api.test/compute/v1", fetch });
 const s = await compute.sandboxes.create({ template: "base", ttl: "5m" });

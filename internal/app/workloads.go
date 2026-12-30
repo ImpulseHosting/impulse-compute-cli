@@ -413,7 +413,11 @@ func (a *app) sandbox(args []string) error {
 			}
 			var rows [][]string
 			for _, s := range page.Items {
-				rows = append(rows, []string{s.ID, s.Name, s.Template, s.State, s.ExpiresAt})
+				exp := str(s.ExpiresAt)
+				if exp == "" {
+					exp = "persistent"
+				}
+				rows = append(rows, []string{s.ID, s.Name, s.Template, s.State, exp})
 			}
 			a.table([]string{"SANDBOX", "NAME", "TEMPLATE", "STATE", "EXPIRES"}, rows)
 			return nil
@@ -438,7 +442,11 @@ func (a *app) sandbox(args []string) error {
 			if a.json {
 				return a.printJSON(s)
 			}
-			fmt.Fprintf(a.out(), "%s (%s): %s, %s, expires %s\n", s.ID, s.Name, s.Template, s.State, s.ExpiresAt)
+			exp := str(s.ExpiresAt)
+			if exp == "" {
+				exp = "never (persistent)"
+			}
+			fmt.Fprintf(a.out(), "%s (%s): %s, %s, expires %s\n", s.ID, s.Name, s.Template, s.State, exp)
 			return nil
 		},
 		"exec":    a.sandboxExec,

@@ -16,10 +16,37 @@ export {
   ImpulseComputeError,
   OperationFailedError,
   OperationTimeoutError,
+  PlatformConnectionError,
+  PlatformError,
 } from "./errors.js";
-export type { ProblemCode } from "./errors.js";
+export type { PlatformProblem, ProblemCode } from "./errors.js";
 export { DEFAULT_BASE_URL, Transport } from "./transport.js";
 export type { BinaryBody, ClientOptions, RequestOptions, RequestSpec } from "./transport.js";
+export {
+  ApiKeysClient,
+  AuthClient,
+  CacheClient,
+  CdcStreamsClient,
+  CloudShellClient,
+  DEFAULT_PLATFORM_BASE_URL,
+  DnsClient,
+  EnvironmentsClient,
+  Impulse,
+  ImpulsePlatform,
+  MailClient,
+  MessagingClient,
+  ObjectsClient,
+  Platform,
+  PlatformServicesClient,
+  PlatformTransport,
+  PostgresClient,
+  ProjectsClient,
+  RealtimeClient,
+  SearchClient,
+  SecretsClient,
+  checkPlatformBaseUrl,
+} from "./platform.js";
+export type * from "./platform_types.js";
 export { readEvents } from "./sse.js";
 export type { ServerEvent } from "./sse.js";
 export { VERSION } from "./version.js";

@@ -18,6 +18,8 @@ WORDS = [
     ("_support_async", "_support_sync"),
     ("_transport_async", "_transport_sync"),
     ("_client_async", "_client_sync"),
+    ("_platform_async", "_platform_sync"),
+    ("AsyncPlatformTransport", "SyncPlatformTransport"),
     ("AsyncTransport", "SyncTransport"),
     ("AsyncApi", "Api"),
     ("AsyncIterator", "Iterator"),
@@ -49,10 +51,22 @@ HEADERS = {
         "The sync client (_client_sync) is made from this one by scripts/unasync.py: edit this file, then run it.",
         "The sync client and its helpers.\n\nMade from _client_async.py by scripts/unasync.py: edit that file, then run it.",
     ),
+    "src/impulse_compute/_platform_async.py": (
+        "The async Impulse Platform v1 API client and unified Impulse facade.\n\n"
+        "The sync client (_platform_sync) is made from this one by scripts/unasync.py: edit this file, then run it.",
+        "The sync Impulse Platform v1 API client and unified Impulse facade.\n\n"
+        "Made from _platform_async.py by scripts/unasync.py: edit that file, then run it.",
+    ),
     "tests/test_client_async.py": (
         "The async client's tests.\n\n"
         "The sync client's (test_client_sync) are made from these by scripts/unasync.py: edit this file, then run it.",
         "The sync client's tests.\n\nMade from test_client_async.py by scripts/unasync.py: edit that file, then run it.",
+    ),
+    "tests/test_platform_async.py": (
+        "The async Platform client and unified Impulse facade tests.\n\n"
+        "The sync tests (test_platform_sync) are made from these by scripts/unasync.py: edit this file, then run it.",
+        "The sync Platform client and unified Impulse facade tests.\n\n"
+        "Made from test_platform_async.py by scripts/unasync.py: edit that file, then run it.",
     ),
 }
 

@@ -83,6 +83,17 @@ type Limits struct {
 	// to, in megabits a second, shared between them (each keeps at least 0.1), until the allowance is
 	// raised or the month ends.
 	EgressSlowedMbps *float64 `json:"egress_slowed_mbps,omitempty"`
+	// CiRunnerConcurrency: Maximum concurrent ephemeral Firecracker CI runner microVMs active at once
+	// across all runner pools in the environment. Jobs arriving while all slots are busy remain queued
+	// up to 15 minutes and auto-dispatch as slots free up.
+	CiRunnerConcurrency *int64 `json:"ci_runner_concurrency,omitempty"`
+	// CiRunnerMinutesMonth: Monthly hard cap of normalized 4-vCPU CI runner minutes (UTC calendar
+	// month). An alert fires at 80% usage and new runner launches are blocked at 100% with $0 overage
+	// charges until a CI Runner Pack is added or the month resets.
+	CiRunnerMinutesMonth *int64 `json:"ci_runner_minutes_month,omitempty"`
+	// CiRunnerMaxVCPU: Largest single ephemeral CI runner VM vCPU profile allowed (2, 4, 8, or 16
+	// vCPU). Base plans include 2/4/8 vCPU; CI Runner Packs unlock up to 16 vCPU.
+	CiRunnerMaxVCPU *int64 `json:"ci_runner_max_vcpu,omitempty"`
 	// AlwaysOnAllowed: Whether services may stay always on (idle_suspend null).
 	AlwaysOnAllowed *bool `json:"always_on_allowed,omitempty"`
 }
@@ -442,10 +453,11 @@ type DeploymentGit struct {
 }
 
 type DeploymentCreate struct {
-	Source  Source  `json:"source"`
+	Source Source `json:"source"`
+	// Slot: Target deployment slot (defaults to production; use staging to smoke-test before
+	// promoting). Default: `production`
+	Slot    *string `json:"slot,omitempty"`
 	Message *string `json:"message,omitempty"`
-	// Slot: Target deployment slot: `production` (default) or `staging`.
-	Slot *string `json:"slot,omitempty"`
 	// Trigger: How the request says it was made, recorded as the deployment's trigger. The client's
 	// word, never used to authorize anything. Default: `api`
 	Trigger *string `json:"trigger,omitempty"`
@@ -906,8 +918,17 @@ type Sandbox struct {
 	IdleSuspend    *string           `json:"idle_suspend,omitempty"`
 	FirewallPolicy *string           `json:"firewall_policy,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
+	Persistent     *bool             `json:"persistent,omitempty"`
 	// ExpiresAt: An RFC 3339 time.
-	ExpiresAt string `json:"expires_at"`
+	ExpiresAt              *string `json:"expires_at"`
+	ParentSandboxID        *string `json:"parent_sandbox_id,omitempty"`
+	ForkedFromCheckpointID *string `json:"forked_from_checkpoint_id,omitempty"`
+	// Desktop: Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint (port
+	// 6080). access_token and signed_url are returned once on creation (rotate port 6080 token to mint
+	// a fresh session).
+	Desktop *SandboxDesktop `json:"desktop,omitempty"`
+	// Ssh: Regional SSH & SFTP gateway connection metadata for this sandbox.
+	Ssh *SandboxSsh `json:"ssh,omitempty"`
 	// CreatedAt: An RFC 3339 time.
 	CreatedAt string `json:"created_at"`
 	// LastActiveAt: An RFC 3339 time.
@@ -916,6 +937,27 @@ type Sandbox struct {
 	Bindings []SandboxGrant `json:"bindings,omitempty"`
 	// ActAs: What it acts as (null for a sandbox made without act_as). Never the token.
 	ActAs *SandboxActAs `json:"act_as,omitempty"`
+}
+
+// SandboxDesktop: Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint
+// (port 6080). access_token and signed_url are returned once on creation (rotate port 6080 token to
+// mint a fresh session).
+type SandboxDesktop struct {
+	Port        *int64  `json:"port,omitempty"`
+	Public      *bool   `json:"public,omitempty"`
+	URL         *string `json:"url,omitempty"`
+	NovncURL    *string `json:"novnc_url,omitempty"`
+	AccessToken *string `json:"access_token,omitempty"`
+	SignedURL   *string `json:"signed_url,omitempty"`
+}
+
+// SandboxSsh: Regional SSH & SFTP gateway connection metadata for this sandbox.
+type SandboxSsh struct {
+	Host        *string `json:"host,omitempty"`
+	Port        *int64  `json:"port,omitempty"`
+	User        *string `json:"user,omitempty"`
+	Command     *string `json:"command,omitempty"`
+	SftpCommand *string `json:"sftp_command,omitempty"`
 }
 
 type SandboxGrant struct {
@@ -938,9 +980,14 @@ type SandboxActAs struct {
 
 type SandboxCreate struct {
 	Name *Name `json:"name,omitempty"`
-	// Template: Built-in node | deno | base, or a custom template name. Default: `base`
-	Template *string   `json:"template,omitempty"`
-	TTL      *Duration `json:"ttl,omitempty"`
+	// Template: Built-in base | node | deno | impulse-shell | desktop-browser (2 vCPU / 2048 MiB, Xfce
+	// + Chromium + Playwright + private noVNC :6080), or a custom template name. Default: `base`
+	Template *string `json:"template,omitempty"`
+	// TTL: Duration such as 30m (10s..2160h), or "persistent" for no automatic TTL expiration.
+	TTL *string `json:"ttl,omitempty"`
+	// Persistent: When true, disables automatic TTL expiration; the sandbox still sleeps on
+	// idle_suspend. Default: `false`
+	Persistent *bool `json:"persistent,omitempty"`
 	// IdleSuspend: Default: `10m`
 	IdleSuspend *string           `json:"idle_suspend,omitempty"`
 	VCPU        *float64          `json:"vcpu,omitempty"`
@@ -1034,6 +1081,47 @@ type SandboxCreateActAs struct {
 
 type SandboxExtend struct {
 	TTL Duration `json:"ttl"`
+}
+
+type SandboxFork struct {
+	Name *Name `json:"name,omitempty"`
+	// Checkpoint: Existing checkpoint ID (chk_...) or name on the source sandbox; omitted captures a
+	// live snapshot automatically.
+	Checkpoint *string `json:"checkpoint,omitempty"`
+	// TTL: Duration such as 1h, or "persistent".
+	TTL            *string           `json:"ttl,omitempty"`
+	Persistent     *bool             `json:"persistent,omitempty"`
+	IdleSuspend    *string           `json:"idle_suspend,omitempty"`
+	VCPU           *float64          `json:"vcpu,omitempty"`
+	MemoryMb       *int64            `json:"memory_mb,omitempty"`
+	FirewallPolicy *string           `json:"firewall_policy,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	Secrets        []string          `json:"secrets,omitempty"`
+}
+
+type ListSandboxCheckpointsResponse struct {
+	Items []SandboxCheckpoint `json:"items"`
+}
+
+type SandboxCheckpoint struct {
+	ID                TypedID `json:"id"`
+	SandboxID         TypedID `json:"sandbox_id"`
+	Name              string  `json:"name"`
+	Description       *string `json:"description,omitempty"`
+	HostID            TypedID `json:"host_id"`
+	Vmm               string  `json:"vmm"`
+	MemBytes          *int64  `json:"mem_bytes,omitempty"`
+	MemAllocatedBytes *int64  `json:"mem_allocated_bytes,omitempty"`
+	DiskBytes         *int64  `json:"disk_bytes,omitempty"`
+	SizeBytes         int64   `json:"size_bytes"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+}
+
+type SandboxCheckpointCreate struct {
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
 }
 
 type SandboxActAsReplace struct {
@@ -1520,6 +1608,402 @@ type FirewallPolicyWrite struct {
 	Allow []string `json:"allow,omitempty"`
 }
 
+type ListSshkeysResponse struct {
+	Items []Sshkey `json:"items"`
+}
+
+type Sshkey struct {
+	ID          TypedID `json:"id"`
+	Name        string  `json:"name"`
+	KeyType     string  `json:"key_type"`
+	Fingerprint string  `json:"fingerprint"`
+	PublicKey   string  `json:"public_key"`
+	// LastUsedAt: An RFC 3339 time.
+	LastUsedAt *string `json:"last_used_at,omitempty"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+}
+
+type SshkeyCreate struct {
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+}
+
+type ListServiceGrantsResponse struct {
+	Items []ServiceGrant `json:"items"`
+}
+
+type ServiceGrant struct {
+	ID          TypedID              `json:"id"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Enabled     bool                 `json:"enabled"`
+	Status      string               `json:"status"`
+	Effect      string               `json:"effect"`
+	Who         ServiceGrantWho      `json:"who"`
+	Can         []ServiceGrantAction `json:"can"`
+	On          ServiceGrantOn       `json:"on"`
+	Where       ServiceGrantWhere    `json:"where"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+	// UpdatedAt: An RFC 3339 time.
+	UpdatedAt string `json:"updated_at"`
+}
+
+type ServiceGrantWho struct {
+	Type     string `json:"type"`
+	Selector string `json:"selector"`
+}
+
+type ServiceGrantAction string
+
+const (
+	ServiceGrantActionRead        ServiceGrantAction = "read"
+	ServiceGrantActionExec        ServiceGrantAction = "exec"
+	ServiceGrantActionFiles       ServiceGrantAction = "files"
+	ServiceGrantActionCheckpoint  ServiceGrantAction = "checkpoint"
+	ServiceGrantActionFork        ServiceGrantAction = "fork"
+	ServiceGrantActionSsh         ServiceGrantAction = "ssh"
+	ServiceGrantActionDeploy      ServiceGrantAction = "deploy"
+	ServiceGrantActionInvoke      ServiceGrantAction = "invoke"
+	ServiceGrantActionSecretsRead ServiceGrantAction = "secrets:read"
+	ServiceGrantActionX           ServiceGrantAction = "*"
+)
+
+type ServiceGrantOn struct {
+	Type     string `json:"type"`
+	Selector string `json:"selector"`
+}
+
+type ServiceGrantWhere struct {
+	Slot   *string `json:"slot,omitempty"`
+	Region *string `json:"region,omitempty"`
+	// ExpiresAt: An RFC 3339 time.
+	ExpiresAt *string `json:"expires_at,omitempty"`
+}
+
+type ServiceGrantCreate struct {
+	Name        string               `json:"name"`
+	Description *string              `json:"description,omitempty"`
+	Enabled     *bool                `json:"enabled,omitempty"`
+	Effect      string               `json:"effect"`
+	Who         ServiceGrantWho      `json:"who"`
+	Can         []ServiceGrantAction `json:"can"`
+	On          ServiceGrantOn       `json:"on"`
+	Where       *ServiceGrantWhere   `json:"where,omitempty"`
+}
+
+type ServiceGrantEvaluateRequest struct {
+	PrincipalType   string            `json:"principal_type"`
+	Principal       string            `json:"principal"`
+	PrincipalLabels map[string]string `json:"principal_labels,omitempty"`
+	Action          string            `json:"action"`
+	ResourceType    string            `json:"resource_type"`
+	Resource        string            `json:"resource"`
+	ResourceLabels  map[string]string `json:"resource_labels,omitempty"`
+	Slot            *string           `json:"slot,omitempty"`
+	Region          *string           `json:"region,omitempty"`
+}
+
+type ServiceGrantEvaluateResponse struct {
+	Allowed         bool                `json:"allowed"`
+	Decision        string              `json:"decision"`
+	Reason          string              `json:"reason"`
+	Explanation     string              `json:"explanation"`
+	EvaluatedCount  int64               `json:"evaluated_count"`
+	SkippedInactive int64               `json:"skipped_inactive"`
+	DecidingGrant   *ServiceGrantMatch  `json:"deciding_grant"`
+	MatchedGrants   []ServiceGrantMatch `json:"matched_grants"`
+}
+
+type ServiceGrantMatch struct {
+	ID     TypedID                `json:"id"`
+	Name   string                 `json:"name"`
+	Effect string                 `json:"effect"`
+	Who    ServiceGrantWho        `json:"who"`
+	Can    []ServiceGrantAction   `json:"can"`
+	On     ServiceGrantOn         `json:"on"`
+	Where  ServiceGrantMatchWhere `json:"where"`
+}
+
+type ServiceGrantMatchWhere struct {
+	Slot   *string `json:"slot,omitempty"`
+	Region *string `json:"region,omitempty"`
+}
+
+type ServiceGrantUpdate struct {
+	Name        *string                  `json:"name,omitempty"`
+	Description *string                  `json:"description,omitempty"`
+	Enabled     *bool                    `json:"enabled,omitempty"`
+	Effect      *string                  `json:"effect,omitempty"`
+	Who         *ServiceGrantUpdateWho   `json:"who,omitempty"`
+	Can         *[]ServiceGrantAction    `json:"can,omitempty"`
+	On          *ServiceGrantUpdateOn    `json:"on,omitempty"`
+	Where       *ServiceGrantUpdateWhere `json:"where,omitempty"`
+}
+
+type ServiceGrantUpdateWho struct {
+	Type     *string `json:"type,omitempty"`
+	Selector *string `json:"selector,omitempty"`
+}
+
+type ServiceGrantUpdateOn struct {
+	Type     *string `json:"type,omitempty"`
+	Selector *string `json:"selector,omitempty"`
+}
+
+type ServiceGrantUpdateWhere struct {
+	Slot   *string `json:"slot,omitempty"`
+	Region *string `json:"region,omitempty"`
+	// ExpiresAt: RFC 3339 timestamp, or empty string to clear expiration.
+	ExpiresAt *string `json:"expires_at,omitempty"`
+}
+
+type ListRegionsResponse struct {
+	DefaultRegion string   `json:"default_region"`
+	Items         []Region `json:"items"`
+}
+
+type Region struct {
+	Code           string   `json:"code"`
+	Name           string   `json:"name"`
+	Country        string   `json:"country"`
+	Status         string   `json:"status"`
+	Default        bool     `json:"default"`
+	OnlineHosts    int64    `json:"online_hosts"`
+	TotalVcpus     *int64   `json:"total_vcpus,omitempty"`
+	FreeVcpus      *float64 `json:"free_vcpus,omitempty"`
+	TotalMemoryMb  *int64   `json:"total_memory_mb,omitempty"`
+	FreeMemoryMb   *int64   `json:"free_memory_mb,omitempty"`
+	LocalNvmePool  bool     `json:"local_nvme_pool"`
+	SshGatewayHost string   `json:"ssh_gateway_host"`
+}
+
+type ListVolumesResponse struct {
+	Items []Volume `json:"items"`
+}
+
+type Volume struct {
+	ID                     TypedID                   `json:"id"`
+	Name                   string                    `json:"name"`
+	Region                 string                    `json:"region"`
+	HostID                 *string                   `json:"host_id,omitempty"`
+	StorageTier            string                    `json:"storage_tier"`
+	Filesystem             string                    `json:"filesystem"`
+	SizeGb                 int64                     `json:"size_gb"`
+	MountPath              string                    `json:"mount_path"`
+	State                  string                    `json:"state"`
+	AttachedTo             *VolumeAttachedToVariant1 `json:"attached_to,omitempty"`
+	SnapshotSchedule       string                    `json:"snapshot_schedule"`
+	SnapshotRetention      int64                     `json:"snapshot_retention"`
+	RestoredFromSnapshotID *string                   `json:"restored_from_snapshot_id,omitempty"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+	// UpdatedAt: An RFC 3339 time.
+	UpdatedAt string `json:"updated_at"`
+}
+
+type VolumeAttachedToVariant1 struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	MountPath string `json:"mount_path"`
+}
+
+type VolumeCreate struct {
+	Name              string   `json:"name"`
+	Region            *string  `json:"region,omitempty"`
+	SizeGb            *int64   `json:"size_gb,omitempty"`
+	MountPath         *string  `json:"mount_path,omitempty"`
+	SnapshotSchedule  *string  `json:"snapshot_schedule,omitempty"`
+	SnapshotRetention *int64   `json:"snapshot_retention,omitempty"`
+	SnapshotID        *TypedID `json:"snapshot_id,omitempty"`
+}
+
+type VolumeUpdate struct {
+	SizeGb            *int64  `json:"size_gb,omitempty"`
+	MountPath         *string `json:"mount_path,omitempty"`
+	SnapshotSchedule  *string `json:"snapshot_schedule,omitempty"`
+	SnapshotRetention *int64  `json:"snapshot_retention,omitempty"`
+}
+
+type VolumeAttach struct {
+	WorkloadType string  `json:"workload_type"`
+	Workload     string  `json:"workload"`
+	MountPath    *string `json:"mount_path,omitempty"`
+}
+
+type ListVolumeSnapshotsResponse struct {
+	Items []VolumeSnapshot `json:"items"`
+}
+
+type VolumeSnapshot struct {
+	ID             TypedID `json:"id"`
+	VolumeID       TypedID `json:"volume_id"`
+	VolumeName     string  `json:"volume_name"`
+	Name           string  `json:"name"`
+	Region         string  `json:"region"`
+	SizeGb         int64   `json:"size_gb"`
+	SizeBytes      int64   `json:"size_bytes"`
+	SHA256         *string `json:"sha256,omitempty"`
+	ObjectKey      string  `json:"object_key"`
+	StorageBackend string  `json:"storage_backend"`
+	Trigger        string  `json:"trigger"`
+	State          string  `json:"state"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+}
+
+type VolumeSnapshotCreate struct {
+	Name *string `json:"name,omitempty"`
+}
+
+type ListRunnerPoolsResponse struct {
+	Items []CirunnerPool `json:"items"`
+}
+
+type CirunnerPool struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Provider             string   `json:"provider"`
+	Scope                string   `json:"scope"`
+	Target               string   `json:"target"`
+	Region               string   `json:"region"`
+	Labels               []string `json:"labels"`
+	DefaultSize          string   `json:"default_size"`
+	MaxConcurrent        int64    `json:"max_concurrent"`
+	TimeoutMinutes       int64    `json:"timeout_minutes"`
+	ScratchGb            int64    `json:"scratch_gb"`
+	CacheVolumeID        *string  `json:"cache_volume_id,omitempty"`
+	FirewallPolicy       *string  `json:"firewall_policy,omitempty"`
+	AllowPublicForks     bool     `json:"allow_public_forks"`
+	AlertOnFailure       bool     `json:"alert_on_failure"`
+	Enabled              bool     `json:"enabled"`
+	HasGithubToken       bool     `json:"has_github_token"`
+	GithubInstallationID *int64   `json:"github_installation_id,omitempty"`
+	WebhookURL           string   `json:"webhook_url"`
+	// WebhookSecret: Returned once on creation or rotation.
+	WebhookSecret *string `json:"webhook_secret,omitempty"`
+	YamlSnippet   string  `json:"yaml_snippet"`
+	// CreatedAt: An RFC 3339 time.
+	CreatedAt string `json:"created_at"`
+	// UpdatedAt: An RFC 3339 time.
+	UpdatedAt string `json:"updated_at"`
+}
+
+type CirunnerPoolCreate struct {
+	Name string `json:"name"`
+	// Provider: Default: `github`
+	Provider *string `json:"provider,omitempty"`
+	// Scope: Default: `repo`
+	Scope  *string `json:"scope,omitempty"`
+	Target string  `json:"target"`
+	// Region: Default: `dfw`
+	Region *string  `json:"region,omitempty"`
+	Labels []string `json:"labels,omitempty"`
+	// DefaultSize: Default: `4cpu`
+	DefaultSize *string `json:"default_size,omitempty"`
+	// MaxConcurrent: Default: `2`
+	MaxConcurrent *int64 `json:"max_concurrent,omitempty"`
+	// TimeoutMinutes: Default: `60`
+	TimeoutMinutes *int64 `json:"timeout_minutes,omitempty"`
+	// ScratchGb: Default: `20`
+	ScratchGb      *int64  `json:"scratch_gb,omitempty"`
+	CacheVolumeID  *string `json:"cache_volume_id,omitempty"`
+	FirewallPolicy *string `json:"firewall_policy,omitempty"`
+	// AllowPublicForks: Default: `false`
+	AllowPublicForks *bool `json:"allow_public_forks,omitempty"`
+	// AlertOnFailure: Default: `true`
+	AlertOnFailure *bool `json:"alert_on_failure,omitempty"`
+	// Enabled: Default: `true`
+	Enabled *bool `json:"enabled,omitempty"`
+	// GithubToken: Fine-grained PAT with repository Administration (read/write) or org Self-hosted
+	// runners (read/write) to mint single-use JIT runner configs.
+	GithubToken          *string `json:"github_token,omitempty"`
+	GithubInstallationID *int64  `json:"github_installation_id,omitempty"`
+}
+
+type CirunnerPoolUpdate struct {
+	Region               *string   `json:"region,omitempty"`
+	Labels               *[]string `json:"labels,omitempty"`
+	DefaultSize          *string   `json:"default_size,omitempty"`
+	MaxConcurrent        *int64    `json:"max_concurrent,omitempty"`
+	TimeoutMinutes       *int64    `json:"timeout_minutes,omitempty"`
+	ScratchGb            *int64    `json:"scratch_gb,omitempty"`
+	CacheVolumeID        *string   `json:"cache_volume_id,omitempty"`
+	FirewallPolicy       *string   `json:"firewall_policy,omitempty"`
+	AllowPublicForks     *bool     `json:"allow_public_forks,omitempty"`
+	AlertOnFailure       *bool     `json:"alert_on_failure,omitempty"`
+	Enabled              *bool     `json:"enabled,omitempty"`
+	GithubToken          *string   `json:"github_token,omitempty"`
+	GithubInstallationID *int64    `json:"github_installation_id,omitempty"`
+}
+
+type ListRunnerJobsResponse struct {
+	Items []CirunnerJob `json:"items"`
+}
+
+type CirunnerJob struct {
+	ID                string  `json:"id"`
+	PoolID            string  `json:"pool_id"`
+	Provider          string  `json:"provider"`
+	ExternalJobID     string  `json:"external_job_id"`
+	ExternalRunID     *string `json:"external_run_id,omitempty"`
+	Repository        string  `json:"repository"`
+	WorkflowName      *string `json:"workflow_name,omitempty"`
+	JobName           string  `json:"job_name"`
+	Branch            *string `json:"branch,omitempty"`
+	CommitSha         *string `json:"commit_sha,omitempty"`
+	HtmlURL           *string `json:"html_url,omitempty"`
+	RequestedLabel    *string `json:"requested_label,omitempty"`
+	SizeProfile       string  `json:"size_profile"`
+	Vcpus             int64   `json:"vcpus"`
+	MemoryMb          int64   `json:"memory_mb"`
+	Region            string  `json:"region"`
+	SandboxID         *string `json:"sandbox_id,omitempty"`
+	State             string  `json:"state"`
+	Conclusion        *string `json:"conclusion,omitempty"`
+	ErrorMessage      *string `json:"error_message,omitempty"`
+	DurationSeconds   int64   `json:"duration_seconds"`
+	Billed4cpuMinutes float64 `json:"billed_4cpu_minutes"`
+	GithubEquivUsd    float64 `json:"github_equiv_usd"`
+	// QueuedAt: An RFC 3339 time.
+	QueuedAt string `json:"queued_at"`
+	// StartedAt: An RFC 3339 time.
+	StartedAt *string `json:"started_at,omitempty"`
+	// CompletedAt: An RFC 3339 time.
+	CompletedAt *string `json:"completed_at,omitempty"`
+}
+
+type CirunnerSavings struct {
+	Month                string                        `json:"month"`
+	PoolsCount           int64                         `json:"pools_count"`
+	TotalJobs            int64                         `json:"total_jobs"`
+	SucceededJobs        int64                         `json:"succeeded_jobs"`
+	FailedJobs           int64                         `json:"failed_jobs"`
+	ActiveJobs           int64                         `json:"active_jobs"`
+	QueuedJobs           int64                         `json:"queued_jobs"`
+	TotalSeconds         int64                         `json:"total_seconds"`
+	Billed4cpuMinutes    float64                       `json:"billed_4cpu_minutes"`
+	Included4cpuMinutes  int64                         `json:"included_4cpu_minutes"`
+	MaxConcurrentRunners int64                         `json:"max_concurrent_runners"`
+	MaxRunnerVcpus       int64                         `json:"max_runner_vcpus"`
+	GithubEquivUsd       float64                       `json:"github_equiv_usd"`
+	EstimatedImpulseUsd  float64                       `json:"estimated_impulse_usd"`
+	EstimatedSavingsUsd  float64                       `json:"estimated_savings_usd"`
+	EstimatedSavingsPct  int64                         `json:"estimated_savings_pct"`
+	RunnerTemplateReady  bool                          `json:"runner_template_ready"`
+	Profiles             []CirunnerSavingsProfilesItem `json:"profiles"`
+}
+
+type CirunnerSavingsProfilesItem struct {
+	Code               string  `json:"code"`
+	Label              string  `json:"label"`
+	Vcpus              int64   `json:"vcpus"`
+	MemoryMb           int64   `json:"memory_mb"`
+	Norm4cpuMultiplier float64 `json:"norm_4cpu_multiplier"`
+	GithubUsdPerMin    float64 `json:"github_usd_per_min"`
+}
+
 type Usage struct {
 	// PeriodStart: An RFC 3339 time.
 	PeriodStart string `json:"period_start"`
@@ -1732,12 +2216,14 @@ type AlertWebhookTest struct {
 }
 
 type SourceConfig struct {
-	Type       string  `json:"type"`
-	Branch     string  `json:"branch"`
-	Root       string  `json:"root"`
-	Builder    *string `json:"builder,omitempty"`
-	Repository *string `json:"repository,omitempty"`
-	AutoDeploy *bool   `json:"auto_deploy,omitempty"`
+	Type   string `json:"type"`
+	Branch string `json:"branch"`
+	// StagingBranch: Optional GitHub branch whose pushes auto-deploy to the built-in staging slot.
+	StagingBranch *string `json:"staging_branch,omitempty"`
+	Root          string  `json:"root"`
+	Builder       *string `json:"builder,omitempty"`
+	Repository    *string `json:"repository,omitempty"`
+	AutoDeploy    *bool   `json:"auto_deploy,omitempty"`
 	// RemoteURL: For git_push, the Impulse remote (the CLI writes it into the repo).
 	RemoteURL          *string `json:"remote_url,omitempty"`
 	LastDeployedCommit *string `json:"last_deployed_commit,omitempty"`
@@ -1760,6 +2246,8 @@ type SourceConfigWrite struct {
 	Builder *string `json:"builder,omitempty"`
 	// Repository: owner/name, one this environment's bindings grant.
 	Repository *string `json:"repository,omitempty"`
+	// StagingBranch: Optional branch whose pushes auto-deploy straight to the built-in staging slot.
+	StagingBranch *string `json:"staging_branch,omitempty"`
 	// AutoDeploy: Default: `true`
 	AutoDeploy *bool `json:"auto_deploy,omitempty"`
 	// Previews: A preview for each open pull request into the branch, from the repository's own
@@ -1787,6 +2275,8 @@ type SourceConfigWriteGithub struct {
 	Repository string `json:"repository"`
 	// Branch: The branch whose pushes deploy: the repository's default branch when not given.
 	Branch *string `json:"branch,omitempty"`
+	// StagingBranch: Optional branch whose pushes auto-deploy straight to the built-in staging slot.
+	StagingBranch *string `json:"staging_branch,omitempty"`
 	// Root: Default: `.`
 	Root *string `json:"root,omitempty"`
 	// AutoDeploy: Default: `true`
@@ -2994,6 +3484,142 @@ func (c *Client) GetFunctionRun(ctx context.Context, service string, schedule Sc
 	return out, nil
 }
 
+// TriggerFunctionSchedule calls triggerFunctionSchedule: Trigger a function schedule immediately.
+//
+// Needs `compute:deploy`.
+func (c *Client) TriggerFunctionSchedule(ctx context.Context, service string, schedule ScheduleID, opts ...CallOption) (*FunctionRun, error) {
+	out := new(FunctionRun)
+	if err := c.call(ctx, callSpec{operation: "triggerFunctionSchedule", method: "POST", path: "/services/" + url.PathEscape(service) + "/schedules/" + url.PathEscape(string(schedule)) + "/trigger", mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetServiceSlots calls getServiceSlots: Inspect production and staging deployment slots for a
+// service.
+//
+// Needs `compute:read`.
+func (c *Client) GetServiceSlots(ctx context.Context, service string, opts ...CallOption) (*map[string]any, error) {
+	out := new(map[string]any)
+	if err := c.call(ctx, callSpec{operation: "getServiceSlots", method: "GET", path: "/services/" + url.PathEscape(service) + "/slots", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateStagingSlot calls updateStagingSlot: Update ImpulseID protection settings for staging and
+// preview URLs.
+//
+// Needs `compute:manage`.
+func (c *Client) UpdateStagingSlot(ctx context.Context, service string, opts ...CallOption) (*map[string]any, error) {
+	out := new(map[string]any)
+	if err := c.call(ctx, callSpec{operation: "updateStagingSlot", method: "PATCH", path: "/services/" + url.PathEscape(service) + "/slots/staging", mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ClearStagingSlot calls clearStagingSlot: Clear the service's staging slot and retire its staging
+// instances.
+//
+// Needs `compute:deploy`.
+func (c *Client) ClearStagingSlot(ctx context.Context, service string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "clearStagingSlot", method: "DELETE", path: "/services/" + url.PathEscape(service) + "/slots/staging", mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// PromoteStagingSlot calls promoteStagingSlot: Promote the staging slot's built image to production
+// (all-at-once, canary split, or swap).
+//
+// Needs `compute:deploy`.
+func (c *Client) PromoteStagingSlot(ctx context.Context, service string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "promoteStagingSlot", method: "POST", path: "/services/" + url.PathEscape(service) + "/slots/staging/promote", mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// SetServiceCanary calls setServiceCanary: Start, adjust, promote (100), or abort (0) a manual
+// canary traffic split.
+//
+// Needs `compute:deploy`.
+func (c *Client) SetServiceCanary(ctx context.Context, service string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "setServiceCanary", method: "POST", path: "/services/" + url.PathEscape(service) + "/canary", mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// GetServiceMetricsParams are GetServiceMetrics's parameters: each left nil is not sent.
+type GetServiceMetricsParams struct {
+	Range *string
+	Slot  *string
+}
+
+func (p *GetServiceMetricsParams) encode() (url.Values, map[string]string) {
+	q, h := url.Values{}, map[string]string{}
+	if p == nil {
+		return q, h
+	}
+	if p.Range != nil {
+		q.Add("range", *p.Range)
+	}
+	if p.Slot != nil {
+		q.Add("slot", *p.Slot)
+	}
+	return q, h
+}
+
+// GetServiceMetrics calls getServiceMetrics: Get per-service request volume, error rates, latency
+// percentiles, cold starts, and deploy markers.
+//
+// Needs `compute:read`.
+func (c *Client) GetServiceMetrics(ctx context.Context, service string, params *GetServiceMetricsParams, opts ...CallOption) (*map[string]any, error) {
+	q, h := params.encode()
+	out := new(map[string]any)
+	if err := c.call(ctx, callSpec{query: q, headers: h, operation: "getServiceMetrics", method: "GET", path: "/services/" + url.PathEscape(service) + "/metrics", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListServiceIssuesParams are ListServiceIssues's parameters: each left nil is not sent.
+type ListServiceIssuesParams struct {
+	State *string
+	Limit *int64
+}
+
+func (p *ListServiceIssuesParams) encode() (url.Values, map[string]string) {
+	q, h := url.Values{}, map[string]string{}
+	if p == nil {
+		return q, h
+	}
+	if p.State != nil {
+		q.Add("state", *p.State)
+	}
+	if p.Limit != nil {
+		q.Add("limit", strconv.FormatInt(*p.Limit, 10))
+	}
+	return q, h
+}
+
+// ListServiceIssues calls listServiceIssues: List grouped 5xx, upstream, and crash issues for a
+// service.
+//
+// Needs `compute:read`.
+func (c *Client) ListServiceIssues(ctx context.Context, service string, params *ListServiceIssuesParams, opts ...CallOption) (*map[string]any, error) {
+	q, h := params.encode()
+	out := new(map[string]any)
+	if err := c.call(ctx, callSpec{query: q, headers: h, operation: "listServiceIssues", method: "GET", path: "/services/" + url.PathEscape(service) + "/issues", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateServiceIssue calls updateServiceIssue: Resolve, reopen, or ignore a grouped service issue.
+//
+// Needs `compute:manage`.
+func (c *Client) UpdateServiceIssue(ctx context.Context, service string, issue string, opts ...CallOption) (*map[string]any, error) {
+	out := new(map[string]any)
+	if err := c.call(ctx, callSpec{operation: "updateServiceIssue", method: "PATCH", path: "/services/" + url.PathEscape(service) + "/issues/" + url.PathEscape(issue), mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListSandboxesParams are ListSandboxes's parameters: each left nil is not sent.
 type ListSandboxesParams struct {
 	Cursor *string
@@ -3091,6 +3717,73 @@ func (c *Client) ResumeSandbox(ctx context.Context, sandbox string, opts ...Call
 func (c *Client) ExtendSandbox(ctx context.Context, sandbox string, body SandboxExtend, opts ...CallOption) (*Sandbox, error) {
 	out := new(Sandbox)
 	if err := c.call(ctx, callSpec{operation: "extendSandbox", method: "POST", path: "/sandboxes/" + url.PathEscape(sandbox) + "/actions/extend", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ForkSandbox calls forkSandbox: Create a copy-on-write fork of a sandbox (from an existing
+// checkpoint or an automatic live snapshot).
+//
+// Needs `compute:sandbox`.
+func (c *Client) ForkSandbox(ctx context.Context, sandbox string, body *SandboxFork, opts ...CallOption) (*Sandbox, error) {
+	out := new(Sandbox)
+	if err := c.call(ctx, callSpec{operation: "forkSandbox", method: "POST", path: "/sandboxes/" + url.PathEscape(sandbox) + "/actions/fork", body: optional(body), mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListSandboxCheckpoints calls listSandboxCheckpoints: List named checkpoints for a sandbox, newest
+// first.
+//
+// Needs `compute:read`.
+func (c *Client) ListSandboxCheckpoints(ctx context.Context, sandbox string, opts ...CallOption) (*ListSandboxCheckpointsResponse, error) {
+	out := new(ListSandboxCheckpointsResponse)
+	if err := c.call(ctx, callSpec{operation: "listSandboxCheckpoints", method: "GET", path: "/sandboxes/" + url.PathEscape(sandbox) + "/checkpoints", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateSandboxCheckpoint calls createSandboxCheckpoint: Capture a named copy-on-write checkpoint
+// of a running or suspended sandbox.
+//
+// Needs `compute:sandbox`.
+func (c *Client) CreateSandboxCheckpoint(ctx context.Context, sandbox string, body *SandboxCheckpointCreate, opts ...CallOption) (*SandboxCheckpoint, error) {
+	out := new(SandboxCheckpoint)
+	if err := c.call(ctx, callSpec{operation: "createSandboxCheckpoint", method: "POST", path: "/sandboxes/" + url.PathEscape(sandbox) + "/checkpoints", body: optional(body), mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetSandboxCheckpoint calls getSandboxCheckpoint: Get a sandbox checkpoint by ID or name.
+//
+// Needs `compute:read`.
+func (c *Client) GetSandboxCheckpoint(ctx context.Context, sandbox string, checkpoint string, opts ...CallOption) (*SandboxCheckpoint, error) {
+	out := new(SandboxCheckpoint)
+	if err := c.call(ctx, callSpec{operation: "getSandboxCheckpoint", method: "GET", path: "/sandboxes/" + url.PathEscape(sandbox) + "/checkpoints/" + url.PathEscape(checkpoint), mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteSandboxCheckpoint calls deleteSandboxCheckpoint: Delete a sandbox checkpoint and reclaim
+// disk space.
+//
+// Needs `compute:sandbox`.
+func (c *Client) DeleteSandboxCheckpoint(ctx context.Context, sandbox string, checkpoint string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteSandboxCheckpoint", method: "DELETE", path: "/sandboxes/" + url.PathEscape(sandbox) + "/checkpoints/" + url.PathEscape(checkpoint), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// RestoreSandboxCheckpoint calls restoreSandboxCheckpoint: Instantly restore a sandbox in-place to
+// a named checkpoint (disk + Firecracker memory snapshot).
+//
+// Needs `compute:sandbox`.
+func (c *Client) RestoreSandboxCheckpoint(ctx context.Context, sandbox string, checkpoint string, opts ...CallOption) (*Sandbox, error) {
+	out := new(Sandbox)
+	if err := c.call(ctx, callSpec{operation: "restoreSandboxCheckpoint", method: "POST", path: "/sandboxes/" + url.PathEscape(sandbox) + "/checkpoints/" + url.PathEscape(checkpoint) + "/actions/restore", mutation: true, result: resultJSON}, out, opts); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3850,6 +4543,350 @@ func (c *Client) ListFirewallPolicies(ctx context.Context, opts ...CallOption) (
 func (c *Client) CreateFirewallPolicy(ctx context.Context, body FirewallPolicyWrite, opts ...CallOption) (*FirewallPolicy, error) {
 	out := new(FirewallPolicy)
 	if err := c.call(ctx, callSpec{operation: "createFirewallPolicy", method: "POST", path: "/firewall-policies", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListSshkeys calls listSSHKeys: List registered SSH public keys authorized for regional sandbox
+// SSH & SFTP access.
+//
+// Needs `compute:read`.
+func (c *Client) ListSshkeys(ctx context.Context, opts ...CallOption) (*ListSshkeysResponse, error) {
+	out := new(ListSshkeysResponse)
+	if err := c.call(ctx, callSpec{operation: "listSSHKeys", method: "GET", path: "/ssh-keys", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateSshkey calls createSSHKey: Register an OpenSSH public key (Ed25519, ECDSA, or RSA >=
+// 2048-bit) for sandbox SSH & SFTP access.
+//
+// Needs `compute:manage`.
+func (c *Client) CreateSshkey(ctx context.Context, body SshkeyCreate, opts ...CallOption) (*Sshkey, error) {
+	out := new(Sshkey)
+	if err := c.call(ctx, callSpec{operation: "createSSHKey", method: "POST", path: "/ssh-keys", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteSshkey calls deleteSSHKey: Revoke a registered SSH public key by ID or name.
+//
+// Needs `compute:manage`.
+func (c *Client) DeleteSshkey(ctx context.Context, key string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteSSHKey", method: "DELETE", path: "/ssh-keys/" + url.PathEscape(key), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// ListServiceGrants calls listServiceGrants: List Multi-Agent Service Grants (Who -> Can -> On ->
+// Where RBAC rules) in this environment.
+//
+// Needs `compute:read`.
+func (c *Client) ListServiceGrants(ctx context.Context, opts ...CallOption) (*ListServiceGrantsResponse, error) {
+	out := new(ListServiceGrantsResponse)
+	if err := c.call(ctx, callSpec{operation: "listServiceGrants", method: "GET", path: "/grants", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateServiceGrant calls createServiceGrant: Create a Multi-Agent Service Grant (Allow or Deny
+// rule with explicit-deny precedence).
+//
+// Needs `compute:manage`.
+func (c *Client) CreateServiceGrant(ctx context.Context, body ServiceGrantCreate, opts ...CallOption) (*ServiceGrant, error) {
+	out := new(ServiceGrant)
+	if err := c.call(ctx, callSpec{operation: "createServiceGrant", method: "POST", path: "/grants", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// EvaluateServiceGrants calls evaluateServiceGrants: Simulate a request against active Service
+// Grants to see whether it is allowed or denied and which grant decided it.
+//
+// Needs `compute:read`.
+func (c *Client) EvaluateServiceGrants(ctx context.Context, body ServiceGrantEvaluateRequest, opts ...CallOption) (*ServiceGrantEvaluateResponse, error) {
+	out := new(ServiceGrantEvaluateResponse)
+	if err := c.call(ctx, callSpec{operation: "evaluateServiceGrants", method: "POST", path: "/grants/evaluate", body: body, mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetServiceGrant calls getServiceGrant: Fetch one Service Grant by grt_ ID or name.
+//
+// Needs `compute:read`.
+func (c *Client) GetServiceGrant(ctx context.Context, grant string, opts ...CallOption) (*ServiceGrant, error) {
+	out := new(ServiceGrant)
+	if err := c.call(ctx, callSpec{operation: "getServiceGrant", method: "GET", path: "/grants/" + url.PathEscape(grant), mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateServiceGrant calls updateServiceGrant: Update, enable/disable, or change the scope/actions
+// of an existing Service Grant.
+//
+// Needs `compute:manage`.
+func (c *Client) UpdateServiceGrant(ctx context.Context, grant string, body ServiceGrantUpdate, opts ...CallOption) (*ServiceGrant, error) {
+	out := new(ServiceGrant)
+	if err := c.call(ctx, callSpec{operation: "updateServiceGrant", method: "PATCH", path: "/grants/" + url.PathEscape(grant), body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteServiceGrant calls deleteServiceGrant: Revoke and delete a Service Grant by ID or name.
+//
+// Needs `compute:manage`.
+func (c *Client) DeleteServiceGrant(ctx context.Context, grant string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteServiceGrant", method: "DELETE", path: "/grants/" + url.PathEscape(grant), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// ListRegions calls listRegions: List available ImpulseCompute bare-metal regions, live host
+// capacity, local NVMe pool readiness, and regional SSH gateway hostnames.
+//
+// Needs `compute:read`.
+func (c *Client) ListRegions(ctx context.Context, opts ...CallOption) (*ListRegionsResponse, error) {
+	out := new(ListRegionsResponse)
+	if err := c.call(ctx, callSpec{operation: "listRegions", method: "GET", path: "/regions", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListVolumes calls listVolumes: List persistent local bare-metal NVMe volumes in this environment.
+//
+// Needs `compute:read`.
+func (c *Client) ListVolumes(ctx context.Context, opts ...CallOption) (*ListVolumesResponse, error) {
+	out := new(ListVolumesResponse)
+	if err := c.call(ctx, callSpec{operation: "listVolumes", method: "GET", path: "/volumes", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateVolume calls createVolume: Create a persistent local bare-metal NVMe ext4 volume
+// (optionally restored from an object-storage snapshot in any region).
+//
+// Needs `compute:manage`.
+func (c *Client) CreateVolume(ctx context.Context, body VolumeCreate, opts ...CallOption) (*Volume, error) {
+	out := new(Volume)
+	if err := c.call(ctx, callSpec{operation: "createVolume", method: "POST", path: "/volumes", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetVolume calls getVolume: Fetch one persistent NVMe volume by vol_ ID or name.
+//
+// Needs `compute:read`.
+func (c *Client) GetVolume(ctx context.Context, volume string, opts ...CallOption) (*Volume, error) {
+	out := new(Volume)
+	if err := c.call(ctx, callSpec{operation: "getVolume", method: "GET", path: "/volumes/" + url.PathEscape(volume), mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateVolume calls updateVolume: Extend volume capacity (GiB) or update mount_path and automated
+// object-storage snapshot schedule.
+//
+// Needs `compute:manage`.
+func (c *Client) UpdateVolume(ctx context.Context, volume string, body VolumeUpdate, opts ...CallOption) (*Volume, error) {
+	out := new(Volume)
+	if err := c.call(ctx, callSpec{operation: "updateVolume", method: "PATCH", path: "/volumes/" + url.PathEscape(volume), body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteVolume calls deleteVolume: Delete a detached persistent NVMe volume.
+//
+// Needs `compute:manage`.
+func (c *Client) DeleteVolume(ctx context.Context, volume string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteVolume", method: "DELETE", path: "/volumes/" + url.PathEscape(volume), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// AttachVolume calls attachVolume: Attach a local NVMe persistent volume exclusively to a worker or
+// sandbox at mount_path (/dev/vdc -> /data).
+//
+// Needs `compute:manage`.
+func (c *Client) AttachVolume(ctx context.Context, volume string, body VolumeAttach, opts ...CallOption) (*Volume, error) {
+	out := new(Volume)
+	if err := c.call(ctx, callSpec{operation: "attachVolume", method: "POST", path: "/volumes/" + url.PathEscape(volume) + "/actions/attach", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DetachVolume calls detachVolume: Detach a persistent NVMe volume from its currently attached
+// workload.
+//
+// Needs `compute:manage`.
+func (c *Client) DetachVolume(ctx context.Context, volume string, opts ...CallOption) (*Volume, error) {
+	out := new(Volume)
+	if err := c.call(ctx, callSpec{operation: "detachVolume", method: "POST", path: "/volumes/" + url.PathEscape(volume) + "/actions/detach", mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListVolumeSnapshots calls listVolumeSnapshots: List point-in-time object-storage snapshots for a
+// volume.
+//
+// Needs `compute:read`.
+func (c *Client) ListVolumeSnapshots(ctx context.Context, volume string, opts ...CallOption) (*ListVolumeSnapshotsResponse, error) {
+	out := new(ListVolumeSnapshotsResponse)
+	if err := c.call(ctx, callSpec{operation: "listVolumeSnapshots", method: "GET", path: "/volumes/" + url.PathEscape(volume) + "/snapshots", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateVolumeSnapshot calls createVolumeSnapshot: Capture an on-demand object-storage snapshot of
+// a local NVMe volume for backup or cross-region restore.
+//
+// Needs `compute:manage`.
+func (c *Client) CreateVolumeSnapshot(ctx context.Context, volume string, body *VolumeSnapshotCreate, opts ...CallOption) (*VolumeSnapshot, error) {
+	out := new(VolumeSnapshot)
+	if err := c.call(ctx, callSpec{operation: "createVolumeSnapshot", method: "POST", path: "/volumes/" + url.PathEscape(volume) + "/snapshots", body: optional(body), mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteVolumeSnapshot calls deleteVolumeSnapshot: Delete a volume snapshot by vsn_ ID or name.
+//
+// Needs `compute:manage`.
+func (c *Client) DeleteVolumeSnapshot(ctx context.Context, volume string, snapshot string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteVolumeSnapshot", method: "DELETE", path: "/volumes/" + url.PathEscape(volume) + "/snapshots/" + url.PathEscape(snapshot), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// ListRunnerPools calls listRunnerPools: List ephemeral Firecracker CI runner pools in the
+// environment.
+//
+// Needs `compute:read`.
+func (c *Client) ListRunnerPools(ctx context.Context, opts ...CallOption) (*ListRunnerPoolsResponse, error) {
+	out := new(ListRunnerPoolsResponse)
+	if err := c.call(ctx, callSpec{operation: "listRunnerPools", method: "GET", path: "/runners/pools", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CreateRunnerPool calls createRunnerPool: Create an ephemeral Firecracker CI runner pool and
+// generate its HMAC webhook secret.
+//
+// Needs `compute:manage`.
+func (c *Client) CreateRunnerPool(ctx context.Context, body CirunnerPoolCreate, opts ...CallOption) (*CirunnerPool, error) {
+	out := new(CirunnerPool)
+	if err := c.call(ctx, callSpec{operation: "createRunnerPool", method: "POST", path: "/runners/pools", body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetRunnerPool calls getRunnerPool: Get one CI runner pool by ID (rnp_...) or name.
+//
+// Needs `compute:read`.
+func (c *Client) GetRunnerPool(ctx context.Context, pool string, opts ...CallOption) (*CirunnerPool, error) {
+	out := new(CirunnerPool)
+	if err := c.call(ctx, callSpec{operation: "getRunnerPool", method: "GET", path: "/runners/pools/" + url.PathEscape(pool), mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateRunnerPool calls updateRunnerPool: Update CI runner pool concurrency, labels, cache volume,
+// or credentials.
+//
+// Needs `compute:manage`.
+func (c *Client) UpdateRunnerPool(ctx context.Context, pool string, body CirunnerPoolUpdate, opts ...CallOption) (*CirunnerPool, error) {
+	out := new(CirunnerPool)
+	if err := c.call(ctx, callSpec{operation: "updateRunnerPool", method: "PATCH", path: "/runners/pools/" + url.PathEscape(pool), body: body, mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteRunnerPool calls deleteRunnerPool: Delete a CI runner pool and stop accepting webhook
+// dispatches for it.
+//
+// Needs `compute:manage`.
+func (c *Client) DeleteRunnerPool(ctx context.Context, pool string, opts ...CallOption) error {
+	return c.call(ctx, callSpec{operation: "deleteRunnerPool", method: "DELETE", path: "/runners/pools/" + url.PathEscape(pool), mutation: true, result: resultEmpty}, nil, opts)
+}
+
+// RotateRunnerWebhookSecret calls rotateRunnerWebhookSecret: Rotate a CI runner pool's HMAC-SHA256
+// webhook signing secret.
+//
+// Needs `compute:manage`.
+func (c *Client) RotateRunnerWebhookSecret(ctx context.Context, pool string, opts ...CallOption) (*CirunnerPool, error) {
+	out := new(CirunnerPool)
+	if err := c.call(ctx, callSpec{operation: "rotateRunnerWebhookSecret", method: "POST", path: "/runners/pools/" + url.PathEscape(pool) + "/actions/rotate-webhook-secret", mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListRunnerJobsParams are ListRunnerJobs's parameters: each left nil is not sent.
+type ListRunnerJobsParams struct {
+	Pool  *string
+	State *string
+	Limit *int64
+}
+
+func (p *ListRunnerJobsParams) encode() (url.Values, map[string]string) {
+	q, h := url.Values{}, map[string]string{}
+	if p == nil {
+		return q, h
+	}
+	if p.Pool != nil {
+		q.Add("pool", *p.Pool)
+	}
+	if p.State != nil {
+		q.Add("state", *p.State)
+	}
+	if p.Limit != nil {
+		q.Add("limit", strconv.FormatInt(*p.Limit, 10))
+	}
+	return q, h
+}
+
+// ListRunnerJobs calls listRunnerJobs: List recent ephemeral Firecracker CI runner jobs.
+//
+// Needs `compute:read`.
+func (c *Client) ListRunnerJobs(ctx context.Context, params *ListRunnerJobsParams, opts ...CallOption) (*ListRunnerJobsResponse, error) {
+	q, h := params.encode()
+	out := new(ListRunnerJobsResponse)
+	if err := c.call(ctx, callSpec{query: q, headers: h, operation: "listRunnerJobs", method: "GET", path: "/runners/jobs", mutation: false, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CancelRunnerJob calls cancelRunnerJob: Cancel an active CI runner job and immediately destroy its
+// ephemeral Firecracker microVM.
+//
+// Needs `compute:deploy`.
+func (c *Client) CancelRunnerJob(ctx context.Context, job string, opts ...CallOption) (*CirunnerJob, error) {
+	out := new(CirunnerJob)
+	if err := c.call(ctx, callSpec{operation: "cancelRunnerJob", method: "POST", path: "/runners/jobs/" + url.PathEscape(job) + "/actions/cancel", mutation: true, result: resultJSON}, out, opts); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetRunnerSavings calls getRunnerSavings: Current UTC month CI runner usage, normalized 4-vCPU
+// minutes, and estimated GitHub Actions cost saved.
+//
+// Needs `compute:read`.
+func (c *Client) GetRunnerSavings(ctx context.Context, opts ...CallOption) (*CirunnerSavings, error) {
+	out := new(CirunnerSavings)
+	if err := c.call(ctx, callSpec{operation: "getRunnerSavings", method: "GET", path: "/runners/savings", mutation: false, result: resultJSON}, out, opts); err != nil {
 		return nil, err
 	}
 	return out, nil

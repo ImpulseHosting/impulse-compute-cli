@@ -163,37 +163,37 @@ type ServiceScheduleRun struct {
 	Reason     *string `json:"reason,omitempty"`
 }
 
-func (c *Client) GetServiceSlots(ctx context.Context, service string, opts ...CallOption) (*ServiceSlots, error) {
+func (c *Client) FetchServiceSlots(ctx context.Context, service string, opts ...CallOption) (*ServiceSlots, error) {
 	var out ServiceSlots
 	err := c.call(ctx, callSpec{operation: "getServiceSlots", method: "GET", path: "/services/" + url.PathEscape(service) + "/slots", result: resultJSON}, &out, opts)
 	return &out, err
 }
 
-func (c *Client) UpdateStagingSlot(ctx context.Context, service string, body SlotSettingsUpdate, opts ...CallOption) (*ServiceSlots, error) {
+func (c *Client) PatchStagingSlot(ctx context.Context, service string, body SlotSettingsUpdate, opts ...CallOption) (*ServiceSlots, error) {
 	var out ServiceSlots
 	err := c.call(ctx, callSpec{operation: "updateStagingSlot", method: "PATCH", path: "/services/" + url.PathEscape(service) + "/slots/staging", body: body, mutation: true, result: resultJSON}, &out, opts)
 	return &out, err
 }
 
-func (c *Client) ClearStagingSlot(ctx context.Context, service string, opts ...CallOption) (*Operation, error) {
+func (c *Client) DeleteStagingSlot(ctx context.Context, service string, opts ...CallOption) (*Operation, error) {
 	var out Operation
 	err := c.call(ctx, callSpec{operation: "clearStagingSlot", method: "DELETE", path: "/services/" + url.PathEscape(service) + "/slots/staging", mutation: true, result: resultOperation}, &out, opts)
 	return &out, err
 }
 
-func (c *Client) PromoteStagingSlot(ctx context.Context, service string, body PromoteSlotRequest, opts ...CallOption) (*Operation, error) {
+func (c *Client) PromoteSlot(ctx context.Context, service string, body PromoteSlotRequest, opts ...CallOption) (*Operation, error) {
 	var out Operation
 	err := c.call(ctx, callSpec{operation: "promoteStagingSlot", method: "POST", path: "/services/" + url.PathEscape(service) + "/slots/staging/promote", body: body, mutation: true, result: resultOperation}, &out, opts)
 	return &out, err
 }
 
-func (c *Client) SetServiceCanary(ctx context.Context, service string, body CanarySplitRequest, opts ...CallOption) (*Operation, error) {
+func (c *Client) ApplyServiceCanary(ctx context.Context, service string, body CanarySplitRequest, opts ...CallOption) (*Operation, error) {
 	var out Operation
 	err := c.call(ctx, callSpec{operation: "setServiceCanary", method: "POST", path: "/services/" + url.PathEscape(service) + "/canary", body: body, mutation: true, result: resultOperation}, &out, opts)
 	return &out, err
 }
 
-func (c *Client) GetServiceMetrics(ctx context.Context, service, rangeStr, slotStr string, opts ...CallOption) (*ServiceMetrics, error) {
+func (c *Client) FetchServiceMetrics(ctx context.Context, service, rangeStr, slotStr string, opts ...CallOption) (*ServiceMetrics, error) {
 	q := url.Values{}
 	if rangeStr != "" {
 		q.Set("range", rangeStr)
@@ -206,7 +206,7 @@ func (c *Client) GetServiceMetrics(ctx context.Context, service, rangeStr, slotS
 	return &out, err
 }
 
-func (c *Client) ListServiceIssues(ctx context.Context, service, state string, limit int, opts ...CallOption) (*ServiceIssuesResponse, error) {
+func (c *Client) FetchServiceIssues(ctx context.Context, service, state string, limit int, opts ...CallOption) (*ServiceIssuesResponse, error) {
 	q := url.Values{}
 	if state != "" {
 		q.Set("state", state)
@@ -219,7 +219,7 @@ func (c *Client) ListServiceIssues(ctx context.Context, service, state string, l
 	return &out, err
 }
 
-func (c *Client) UpdateServiceIssue(ctx context.Context, service, issueID, state string, opts ...CallOption) (*ServiceIssue, error) {
+func (c *Client) PatchServiceIssue(ctx context.Context, service, issueID, state string, opts ...CallOption) (*ServiceIssue, error) {
 	var out ServiceIssue
 	err := c.call(ctx, callSpec{
 		operation: "updateServiceIssue",

@@ -84,12 +84,18 @@ __all__ = [
     "FunctionRunId",
     "SandboxPage",
     "Sandbox",
+    "SandboxDesktop",
+    "SandboxSsh",
     "SandboxGrant",
     "SandboxActAs",
     "SandboxCreate",
     "SandboxBindingRef",
     "SandboxCreateActAs",
     "SandboxExtend",
+    "SandboxFork",
+    "ListSandboxCheckpointsResponse",
+    "SandboxCheckpoint",
+    "SandboxCheckpointCreate",
     "SandboxActAsReplace",
     "ExecCreate",
     "TerminalSize",
@@ -132,6 +138,43 @@ __all__ = [
     "ListFirewallPoliciesResponse",
     "FirewallPolicy",
     "FirewallPolicyWrite",
+    "ListSSHKeysResponse",
+    "SSHKey",
+    "SSHKeyCreate",
+    "ListServiceGrantsResponse",
+    "ServiceGrant",
+    "ServiceGrantWho",
+    "ServiceGrantAction",
+    "ServiceGrantOn",
+    "ServiceGrantWhere",
+    "ServiceGrantCreate",
+    "ServiceGrantEvaluateRequest",
+    "ServiceGrantEvaluateResponse",
+    "ServiceGrantMatch",
+    "ServiceGrantMatchWhere",
+    "ServiceGrantUpdate",
+    "ServiceGrantUpdateWho",
+    "ServiceGrantUpdateOn",
+    "ServiceGrantUpdateWhere",
+    "ListRegionsResponse",
+    "Region",
+    "ListVolumesResponse",
+    "Volume",
+    "VolumeAttachedToVariant1",
+    "VolumeCreate",
+    "VolumeUpdate",
+    "VolumeAttach",
+    "ListVolumeSnapshotsResponse",
+    "VolumeSnapshot",
+    "VolumeSnapshotCreate",
+    "ListRunnerPoolsResponse",
+    "CIRunnerPool",
+    "CIRunnerPoolCreate",
+    "CIRunnerPoolUpdate",
+    "ListRunnerJobsResponse",
+    "CIRunnerJob",
+    "CIRunnerSavings",
+    "CIRunnerSavingsProfilesItem",
     "Usage",
     "UsageUsed",
     "UsageDisk",
@@ -254,6 +297,17 @@ class Limits(TypedDict):
     #: Past the egress allowance, the rate the workloads' outbound traffic is slowed to, in megabits a second,
     #: shared between them (each keeps at least 0.1), until the allowance is raised or the month ends.
     egress_slowed_mbps: NotRequired[float]
+    #: Maximum concurrent ephemeral Firecracker CI runner microVMs active at once across all runner pools in
+    #: the environment. Jobs arriving while all slots are busy remain queued up to 15 minutes and
+    #: auto-dispatch as slots free up.
+    ci_runner_concurrency: NotRequired[int]
+    #: Monthly hard cap of normalized 4-vCPU CI runner minutes (UTC calendar month). An alert fires at 80%
+    #: usage and new runner launches are blocked at 100% with $0 overage charges until a CI Runner Pack is
+    #: added or the month resets.
+    ci_runner_minutes_month: NotRequired[int]
+    #: Largest single ephemeral CI runner VM vCPU profile allowed (2, 4, 8, or 16 vCPU). Base plans include
+    #: 2/4/8 vCPU; CI Runner Packs unlock up to 16 vCPU.
+    ci_runner_max_vcpu: NotRequired[int]
     #: Whether services may stay always on (idle_suspend null).
     always_on_allowed: NotRequired[bool]
 
@@ -582,6 +636,9 @@ class DeploymentGit(TypedDict):
 
 class DeploymentCreate(TypedDict):
     source: Source
+    #: Target deployment slot (defaults to production; use staging to smoke-test before promoting). Default:
+    #: `production`
+    slot: NotRequired[Literal["production", "staging"]]
     message: NotRequired[str]
     #: How the request says it was made, recorded as the deployment's trigger. The client's word, never used
     #: to authorize anything. Default: `api`
@@ -960,8 +1017,17 @@ class Sandbox(TypedDict):
     idle_suspend: NotRequired[Optional[str]]
     firewall_policy: NotRequired[str]
     labels: NotRequired[Dict[str, str]]
+    persistent: NotRequired[bool]
     #: An RFC 3339 time.
-    expires_at: str
+    expires_at: Optional[str]
+    parent_sandbox_id: NotRequired[Optional[str]]
+    forked_from_checkpoint_id: NotRequired[Optional[str]]
+    #: Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint (port 6080).
+    #: access_token and signed_url are returned once on creation (rotate port 6080 token to mint a fresh
+    #: session).
+    desktop: NotRequired[Optional[SandboxDesktop]]
+    #: Regional SSH & SFTP gateway connection metadata for this sandbox.
+    ssh: NotRequired[Optional[SandboxSsh]]
     #: An RFC 3339 time.
     created_at: str
     #: An RFC 3339 time.
@@ -970,6 +1036,25 @@ class Sandbox(TypedDict):
     bindings: NotRequired[List[SandboxGrant]]
     #: What it acts as (null for a sandbox made without act_as). Never the token.
     act_as: NotRequired[Optional[SandboxActAs]]
+
+class SandboxDesktop(TypedDict):
+    """Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint (port 6080). access_token
+    and signed_url are returned once on creation (rotate port 6080 token to mint a fresh session).
+    """
+    port: NotRequired[int]
+    public: NotRequired[bool]
+    url: NotRequired[str]
+    novnc_url: NotRequired[str]
+    access_token: NotRequired[str]
+    signed_url: NotRequired[str]
+
+class SandboxSsh(TypedDict):
+    """Regional SSH & SFTP gateway connection metadata for this sandbox."""
+    host: NotRequired[str]
+    port: NotRequired[int]
+    user: NotRequired[str]
+    command: NotRequired[str]
+    sftp_command: NotRequired[str]
 
 class SandboxGrant(TypedDict):
     binding: str
@@ -989,9 +1074,14 @@ class SandboxActAs(TypedDict):
 
 class SandboxCreate(TypedDict):
     name: NotRequired[Name]
-    #: Built-in node | deno | base, or a custom template name. Default: `base`
+    #: Built-in base | node | deno | impulse-shell | desktop-browser (2 vCPU / 2048 MiB, Xfce + Chromium +
+    #: Playwright + private noVNC :6080), or a custom template name. Default: `base`
     template: NotRequired[str]
-    ttl: NotRequired[Duration]
+    #: Duration such as 30m (10s..2160h), or "persistent" for no automatic TTL expiration.
+    ttl: NotRequired[str]
+    #: When true, disables automatic TTL expiration; the sandbox still sleeps on idle_suspend. Default:
+    #: `false`
+    persistent: NotRequired[bool]
     #: Default: `10m`
     idle_suspend: NotRequired[Optional[str]]
     vcpu: NotRequired[float]
@@ -1076,6 +1166,43 @@ class SandboxCreateActAs(TypedDict):
 
 class SandboxExtend(TypedDict):
     ttl: Duration
+
+class SandboxFork(TypedDict):
+    name: NotRequired[Name]
+    #: Existing checkpoint ID (chk_...) or name on the source sandbox; omitted captures a live snapshot
+    #: automatically.
+    checkpoint: NotRequired[str]
+    #: Duration such as 1h, or "persistent".
+    ttl: NotRequired[str]
+    persistent: NotRequired[bool]
+    idle_suspend: NotRequired[Optional[str]]
+    vcpu: NotRequired[float]
+    memory_mb: NotRequired[int]
+    firewall_policy: NotRequired[str]
+    labels: NotRequired[Dict[str, str]]
+    env: NotRequired[Dict[str, str]]
+    secrets: NotRequired[List[str]]
+
+class ListSandboxCheckpointsResponse(TypedDict):
+    items: List[SandboxCheckpoint]
+
+class SandboxCheckpoint(TypedDict):
+    id: TypedId
+    sandbox_id: TypedId
+    name: str
+    description: NotRequired[str]
+    host_id: TypedId
+    vmm: str
+    mem_bytes: NotRequired[int]
+    mem_allocated_bytes: NotRequired[int]
+    disk_bytes: NotRequired[int]
+    size_bytes: int
+    #: An RFC 3339 time.
+    created_at: str
+
+class SandboxCheckpointCreate(TypedDict):
+    name: NotRequired[str]
+    description: NotRequired[str]
 
 class SandboxActAsReplace(TypedDict):
     #: The auth binding the sandbox acts through.
@@ -1401,7 +1528,7 @@ class Domain(TypedDict):
 
 class Alert(TypedDict):
     id: str
-    kind: Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability"]
+    kind: Literal["usage", "tracing_paused", "disk", "held", "refused", "domain", "vulnerability", "ci_runner"]
     #: A limit's name; a service's ID; a refusal's site and limit (wake:concurrent_vcpu); a domain's ID.
     subject: str
     #: The reading's period: a UTC month (2026-11), a UTC day (2026-11-18), or none (empty).
@@ -1512,6 +1639,353 @@ class FirewallPolicyWrite(TypedDict):
     #: entry given twice is kept once. A wildcard under a wildcard-DNS service (nip.io, sslip.io and the like)
     #: is accepted with a warning: it lets the workload reach any public address.
     allow: NotRequired[List[str]]
+
+class ListSSHKeysResponse(TypedDict):
+    items: List[SSHKey]
+
+class SSHKey(TypedDict):
+    id: TypedId
+    name: str
+    key_type: str
+    fingerprint: str
+    public_key: str
+    #: An RFC 3339 time.
+    last_used_at: NotRequired[Optional[str]]
+    #: An RFC 3339 time.
+    created_at: str
+
+class SSHKeyCreate(TypedDict):
+    name: str
+    public_key: str
+
+class ListServiceGrantsResponse(TypedDict):
+    items: List[ServiceGrant]
+
+class ServiceGrant(TypedDict):
+    id: TypedId
+    name: str
+    description: str
+    enabled: bool
+    status: Literal["active", "disabled", "expired"]
+    effect: Literal["allow", "deny"]
+    who: ServiceGrantWho
+    can: List[ServiceGrantAction]
+    on: ServiceGrantOn
+    where: ServiceGrantWhere
+    #: An RFC 3339 time.
+    created_at: str
+    #: An RFC 3339 time.
+    updated_at: str
+
+class ServiceGrantWho(TypedDict):
+    type: Literal["api_key", "sandbox_label", "mcp_client", "any"]
+    selector: str
+
+ServiceGrantAction = Literal["read", "exec", "files", "checkpoint", "fork", "ssh", "deploy", "invoke", "secrets:read", "*"]
+
+class ServiceGrantOn(TypedDict):
+    type: Literal["worker", "sandbox", "secret", "any"]
+    selector: str
+
+class ServiceGrantWhere(TypedDict):
+    slot: NotRequired[Literal["*", "production", "staging", "preview"]]
+    region: NotRequired[str]
+    #: An RFC 3339 time.
+    expires_at: NotRequired[Optional[str]]
+
+class ServiceGrantCreate(TypedDict):
+    name: str
+    description: NotRequired[str]
+    enabled: NotRequired[bool]
+    effect: Literal["allow", "deny"]
+    who: ServiceGrantWho
+    can: List[ServiceGrantAction]
+    on: ServiceGrantOn
+    where: NotRequired[ServiceGrantWhere]
+
+class ServiceGrantEvaluateRequest(TypedDict):
+    principal_type: Literal["api_key", "sandbox_label", "mcp_client"]
+    principal: str
+    principal_labels: NotRequired[Dict[str, str]]
+    action: Literal["read", "exec", "files", "checkpoint", "fork", "ssh", "deploy", "invoke", "secrets:read"]
+    resource_type: Literal["worker", "sandbox", "secret"]
+    resource: str
+    resource_labels: NotRequired[Dict[str, str]]
+    slot: NotRequired[Literal["", "*", "production", "staging", "preview"]]
+    region: NotRequired[str]
+
+class ServiceGrantEvaluateResponse(TypedDict):
+    allowed: bool
+    decision: Literal["allow", "deny"]
+    reason: Literal["explicit_deny", "matched_allow", "default_deny"]
+    explanation: str
+    evaluated_count: int
+    skipped_inactive: int
+    deciding_grant: Optional[ServiceGrantMatch]
+    matched_grants: List[ServiceGrantMatch]
+
+class ServiceGrantMatch(TypedDict):
+    id: TypedId
+    name: str
+    effect: Literal["allow", "deny"]
+    who: ServiceGrantWho
+    can: List[ServiceGrantAction]
+    on: ServiceGrantOn
+    where: ServiceGrantMatchWhere
+
+class ServiceGrantMatchWhere(TypedDict):
+    slot: NotRequired[str]
+    region: NotRequired[str]
+
+class ServiceGrantUpdate(TypedDict):
+    name: NotRequired[str]
+    description: NotRequired[str]
+    enabled: NotRequired[bool]
+    effect: NotRequired[Literal["allow", "deny"]]
+    who: NotRequired[ServiceGrantUpdateWho]
+    can: NotRequired[List[ServiceGrantAction]]
+    on: NotRequired[ServiceGrantUpdateOn]
+    where: NotRequired[ServiceGrantUpdateWhere]
+
+class ServiceGrantUpdateWho(TypedDict):
+    type: NotRequired[Literal["api_key", "sandbox_label", "mcp_client", "any"]]
+    selector: NotRequired[str]
+
+class ServiceGrantUpdateOn(TypedDict):
+    type: NotRequired[Literal["worker", "sandbox", "secret", "any"]]
+    selector: NotRequired[str]
+
+class ServiceGrantUpdateWhere(TypedDict):
+    slot: NotRequired[Literal["*", "production", "staging", "preview"]]
+    region: NotRequired[str]
+    #: RFC 3339 timestamp, or empty string to clear expiration.
+    expires_at: NotRequired[str]
+
+class ListRegionsResponse(TypedDict):
+    default_region: str
+    items: List[Region]
+
+class Region(TypedDict):
+    code: str
+    name: str
+    country: str
+    status: Literal["live", "planned"]
+    default: bool
+    online_hosts: int
+    total_vcpus: NotRequired[int]
+    free_vcpus: NotRequired[float]
+    total_memory_mb: NotRequired[int]
+    free_memory_mb: NotRequired[int]
+    local_nvme_pool: bool
+    ssh_gateway_host: str
+
+class ListVolumesResponse(TypedDict):
+    items: List[Volume]
+
+class Volume(TypedDict):
+    id: TypedId
+    name: str
+    region: str
+    host_id: NotRequired[Optional[str]]
+    storage_tier: str
+    filesystem: str
+    size_gb: int
+    mount_path: str
+    state: Literal["creating", "ready", "attached", "snapshotting", "deleting", "deleted"]
+    attached_to: NotRequired[Optional[VolumeAttachedToVariant1]]
+    snapshot_schedule: Literal["off", "hourly", "daily", "weekly"]
+    snapshot_retention: int
+    restored_from_snapshot_id: NotRequired[Optional[str]]
+    #: An RFC 3339 time.
+    created_at: str
+    #: An RFC 3339 time.
+    updated_at: str
+
+class VolumeAttachedToVariant1(TypedDict):
+    type: Literal["service", "sandbox"]
+    id: str
+    mount_path: str
+
+class VolumeCreate(TypedDict):
+    name: str
+    region: NotRequired[Literal["dfw", "lax", "ewr", "fra"]]
+    size_gb: NotRequired[int]
+    mount_path: NotRequired[str]
+    snapshot_schedule: NotRequired[Literal["off", "hourly", "daily", "weekly"]]
+    snapshot_retention: NotRequired[int]
+    snapshot_id: NotRequired[TypedId]
+
+class VolumeUpdate(TypedDict):
+    size_gb: NotRequired[int]
+    mount_path: NotRequired[str]
+    snapshot_schedule: NotRequired[Literal["off", "hourly", "daily", "weekly"]]
+    snapshot_retention: NotRequired[int]
+
+class VolumeAttach(TypedDict):
+    workload_type: Literal["service", "sandbox"]
+    workload: str
+    mount_path: NotRequired[str]
+
+class ListVolumeSnapshotsResponse(TypedDict):
+    items: List[VolumeSnapshot]
+
+class VolumeSnapshot(TypedDict):
+    id: TypedId
+    volume_id: TypedId
+    volume_name: str
+    name: str
+    region: str
+    size_gb: int
+    size_bytes: int
+    sha256: NotRequired[str]
+    object_key: str
+    storage_backend: str
+    trigger: Literal["manual", "scheduled"]
+    state: Literal["creating", "ready", "failed", "deleted"]
+    #: An RFC 3339 time.
+    created_at: str
+
+class VolumeSnapshotCreate(TypedDict):
+    name: NotRequired[str]
+
+class ListRunnerPoolsResponse(TypedDict):
+    items: List[CIRunnerPool]
+
+class CIRunnerPool(TypedDict):
+    id: str
+    name: str
+    provider: Literal["github", "gitlab", "azure_devops", "jenkins"]
+    scope: Literal["repo", "org"]
+    target: str
+    region: str
+    labels: List[str]
+    default_size: Literal["2cpu", "4cpu", "8cpu", "16cpu"]
+    max_concurrent: int
+    timeout_minutes: int
+    scratch_gb: int
+    cache_volume_id: NotRequired[Optional[str]]
+    firewall_policy: NotRequired[Optional[str]]
+    allow_public_forks: bool
+    alert_on_failure: bool
+    enabled: bool
+    has_github_token: bool
+    github_installation_id: NotRequired[Optional[int]]
+    webhook_url: str
+    #: Returned once on creation or rotation.
+    webhook_secret: NotRequired[str]
+    yaml_snippet: str
+    #: An RFC 3339 time.
+    created_at: str
+    #: An RFC 3339 time.
+    updated_at: str
+
+class CIRunnerPoolCreate(TypedDict):
+    name: str
+    #: Default: `github`
+    provider: NotRequired[Literal["github"]]
+    #: Default: `repo`
+    scope: NotRequired[Literal["repo", "org"]]
+    target: str
+    #: Default: `dfw`
+    region: NotRequired[str]
+    labels: NotRequired[List[str]]
+    #: Default: `4cpu`
+    default_size: NotRequired[Literal["2cpu", "4cpu", "8cpu", "16cpu"]]
+    #: Default: `2`
+    max_concurrent: NotRequired[int]
+    #: Default: `60`
+    timeout_minutes: NotRequired[int]
+    #: Default: `20`
+    scratch_gb: NotRequired[int]
+    cache_volume_id: NotRequired[str]
+    firewall_policy: NotRequired[str]
+    #: Default: `false`
+    allow_public_forks: NotRequired[bool]
+    #: Default: `true`
+    alert_on_failure: NotRequired[bool]
+    #: Default: `true`
+    enabled: NotRequired[bool]
+    #: Fine-grained PAT with repository Administration (read/write) or org Self-hosted runners (read/write) to
+    #: mint single-use JIT runner configs.
+    github_token: NotRequired[str]
+    github_installation_id: NotRequired[int]
+
+class CIRunnerPoolUpdate(TypedDict):
+    region: NotRequired[str]
+    labels: NotRequired[List[str]]
+    default_size: NotRequired[Literal["2cpu", "4cpu", "8cpu", "16cpu"]]
+    max_concurrent: NotRequired[int]
+    timeout_minutes: NotRequired[int]
+    scratch_gb: NotRequired[int]
+    cache_volume_id: NotRequired[str]
+    firewall_policy: NotRequired[str]
+    allow_public_forks: NotRequired[bool]
+    alert_on_failure: NotRequired[bool]
+    enabled: NotRequired[bool]
+    github_token: NotRequired[str]
+    github_installation_id: NotRequired[int]
+
+class ListRunnerJobsResponse(TypedDict):
+    items: List[CIRunnerJob]
+
+class CIRunnerJob(TypedDict):
+    id: str
+    pool_id: str
+    provider: str
+    external_job_id: str
+    external_run_id: NotRequired[str]
+    repository: str
+    workflow_name: NotRequired[str]
+    job_name: str
+    branch: NotRequired[str]
+    commit_sha: NotRequired[str]
+    html_url: NotRequired[str]
+    requested_label: NotRequired[str]
+    size_profile: Literal["2cpu", "4cpu", "8cpu", "16cpu"]
+    vcpus: int
+    memory_mb: int
+    region: str
+    sandbox_id: NotRequired[Optional[str]]
+    state: Literal["queued", "booting", "running", "succeeded", "failed", "cancelled", "timed_out", "rejected"]
+    conclusion: NotRequired[Optional[str]]
+    error_message: NotRequired[Optional[str]]
+    duration_seconds: int
+    billed_4cpu_minutes: float
+    github_equiv_usd: float
+    #: An RFC 3339 time.
+    queued_at: str
+    #: An RFC 3339 time.
+    started_at: NotRequired[Optional[str]]
+    #: An RFC 3339 time.
+    completed_at: NotRequired[Optional[str]]
+
+class CIRunnerSavings(TypedDict):
+    month: str
+    pools_count: int
+    total_jobs: int
+    succeeded_jobs: int
+    failed_jobs: int
+    active_jobs: int
+    queued_jobs: int
+    total_seconds: int
+    billed_4cpu_minutes: float
+    included_4cpu_minutes: int
+    max_concurrent_runners: int
+    max_runner_vcpus: int
+    github_equiv_usd: float
+    estimated_impulse_usd: float
+    estimated_savings_usd: float
+    estimated_savings_pct: int
+    runner_template_ready: bool
+    profiles: List[CIRunnerSavingsProfilesItem]
+
+class CIRunnerSavingsProfilesItem(TypedDict):
+    code: str
+    label: str
+    vcpus: int
+    memory_mb: int
+    norm_4cpu_multiplier: float
+    github_usd_per_min: float
 
 class Usage(TypedDict):
     #: An RFC 3339 time.
@@ -1708,6 +2182,8 @@ class AlertWebhookTest(TypedDict):
 class SourceConfig(TypedDict):
     type: Literal["none", "git_push", "github"]
     branch: str
+    #: Optional GitHub branch whose pushes auto-deploy to the built-in staging slot.
+    staging_branch: NotRequired[Optional[str]]
     root: str
     builder: NotRequired[str]
     repository: NotRequired[Optional[str]]
@@ -1738,6 +2214,8 @@ class SourceConfigWriteGithub(TypedDict):
     repository: str
     #: The branch whose pushes deploy: the repository's default branch when not given.
     branch: NotRequired[str]
+    #: Optional branch whose pushes auto-deploy straight to the built-in staging slot.
+    staging_branch: NotRequired[Optional[str]]
     #: Default: `.`
     root: NotRequired[str]
     #: Default: `true`
@@ -3255,6 +3733,252 @@ class Api:
             extra_headers=extra_headers,
         ))
 
+    def trigger_function_schedule(
+        self,
+        service: str,
+        schedule: ScheduleId,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> FunctionRun:
+        """Trigger a function schedule immediately.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("FunctionRun", self._transport.request(
+            operation="triggerFunctionSchedule",
+            method="POST",
+            path="/services/{}/schedules/{}/trigger".format(_p(service), _p(schedule)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_service_slots(
+        self,
+        service: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Inspect production and staging deployment slots for a service.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", self._transport.request(
+            operation="getServiceSlots",
+            method="GET",
+            path="/services/{}/slots".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Update ImpulseID protection settings for staging and preview URLs.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Dict[str, Any]", self._transport.request(
+            operation="updateStagingSlot",
+            method="PATCH",
+            path="/services/{}/slots/staging".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def clear_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Clear the service's staging slot and retire its staging instances.
+
+        Needs ``compute:deploy``.
+        """
+        self._transport.request(
+            operation="clearStagingSlot",
+            method="DELETE",
+            path="/services/{}/slots/staging".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def promote_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Promote the staging slot's built image to production (all-at-once, canary split, or swap).
+
+        Needs ``compute:deploy``.
+        """
+        self._transport.request(
+            operation="promoteStagingSlot",
+            method="POST",
+            path="/services/{}/slots/staging/promote".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def set_service_canary(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Start, adjust, promote (100), or abort (0) a manual canary traffic split.
+
+        Needs ``compute:deploy``.
+        """
+        self._transport.request(
+            operation="setServiceCanary",
+            method="POST",
+            path="/services/{}/canary".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def get_service_metrics(
+        self,
+        service: str,
+        *,
+        range: Optional[Literal["30m", "1h", "6h", "24h", "7d", "30d"]] = None,
+        slot: Optional[Literal["all", "production", "staging"]] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Get per-service request volume, error rates, latency percentiles, cold starts, and deploy markers.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", self._transport.request(
+            operation="getServiceMetrics",
+            method="GET",
+            path="/services/{}/metrics".format(_p(service)),
+            query={"range": range, "slot": slot},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_service_issues(
+        self,
+        service: str,
+        *,
+        state: Optional[Literal["active", "resolved", "ignored", "all"]] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """List grouped 5xx, upstream, and crash issues for a service.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", self._transport.request(
+            operation="listServiceIssues",
+            method="GET",
+            path="/services/{}/issues".format(_p(service)),
+            query={"state": state, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_service_issue(
+        self,
+        service: str,
+        issue: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Resolve, reopen, or ignore a grouped service issue.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Dict[str, Any]", self._transport.request(
+            operation="updateServiceIssue",
+            method="PATCH",
+            path="/services/{}/issues/{}".format(_p(service), _p(issue)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     def list_sandboxes(
         self,
         *,
@@ -3437,6 +4161,171 @@ class Api:
             query=None,
             body=body,
             body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def fork_sandbox(
+        self,
+        sandbox: str,
+        body: Optional[SandboxFork] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Sandbox:
+        """Create a copy-on-write fork of a sandbox (from an existing checkpoint or an automatic live snapshot).
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("Sandbox", self._transport.request(
+            operation="forkSandbox",
+            method="POST",
+            path="/sandboxes/{}/actions/fork".format(_p(sandbox)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_sandbox_checkpoints(
+        self,
+        sandbox: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListSandboxCheckpointsResponse:
+        """List named checkpoints for a sandbox, newest first.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListSandboxCheckpointsResponse", self._transport.request(
+            operation="listSandboxCheckpoints",
+            method="GET",
+            path="/sandboxes/{}/checkpoints".format(_p(sandbox)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        body: Optional[SandboxCheckpointCreate] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SandboxCheckpoint:
+        """Capture a named copy-on-write checkpoint of a running or suspended sandbox.
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("SandboxCheckpoint", self._transport.request(
+            operation="createSandboxCheckpoint",
+            method="POST",
+            path="/sandboxes/{}/checkpoints".format(_p(sandbox)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SandboxCheckpoint:
+        """Get a sandbox checkpoint by ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("SandboxCheckpoint", self._transport.request(
+            operation="getSandboxCheckpoint",
+            method="GET",
+            path="/sandboxes/{}/checkpoints/{}".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a sandbox checkpoint and reclaim disk space.
+
+        Needs ``compute:sandbox``.
+        """
+        self._transport.request(
+            operation="deleteSandboxCheckpoint",
+            method="DELETE",
+            path="/sandboxes/{}/checkpoints/{}".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def restore_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Sandbox:
+        """Instantly restore a sandbox in-place to a named checkpoint (disk + Firecracker memory snapshot).
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("Sandbox", self._transport.request(
+            operation="restoreSandboxCheckpoint",
+            method="POST",
+            path="/sandboxes/{}/checkpoints/{}/actions/restore".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
             mutation=True,
             result="json",
             headers=None,
@@ -4557,6 +5446,784 @@ class Api:
             result="json",
             headers=None,
             idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_s_s_h_keys(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListSSHKeysResponse:
+        """List registered SSH public keys authorized for regional sandbox SSH & SFTP access.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListSSHKeysResponse", self._transport.request(
+            operation="listSSHKeys",
+            method="GET",
+            path="/ssh-keys",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_s_s_h_key(
+        self,
+        body: SSHKeyCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SSHKey:
+        """Register an OpenSSH public key (Ed25519, ECDSA, or RSA >= 2048-bit) for sandbox SSH & SFTP access.
+
+        Needs ``compute:manage``.
+        """
+        return cast("SSHKey", self._transport.request(
+            operation="createSSHKey",
+            method="POST",
+            path="/ssh-keys",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_s_s_h_key(
+        self,
+        key: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Revoke a registered SSH public key by ID or name.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="deleteSSHKey",
+            method="DELETE",
+            path="/ssh-keys/{}".format(_p(key)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def list_service_grants(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListServiceGrantsResponse:
+        """List Multi-Agent Service Grants (Who -> Can -> On -> Where RBAC rules) in this environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListServiceGrantsResponse", self._transport.request(
+            operation="listServiceGrants",
+            method="GET",
+            path="/grants",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_service_grant(
+        self,
+        body: ServiceGrantCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Create a Multi-Agent Service Grant (Allow or Deny rule with explicit-deny precedence).
+
+        Needs ``compute:manage``.
+        """
+        return cast("ServiceGrant", self._transport.request(
+            operation="createServiceGrant",
+            method="POST",
+            path="/grants",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def evaluate_service_grants(
+        self,
+        body: ServiceGrantEvaluateRequest,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrantEvaluateResponse:
+        """Simulate a request against active Service Grants to see whether it is allowed or denied and which
+        grant decided it.
+
+        Needs ``compute:read``.
+        """
+        return cast("ServiceGrantEvaluateResponse", self._transport.request(
+            operation="evaluateServiceGrants",
+            method="POST",
+            path="/grants/evaluate",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_service_grant(
+        self,
+        grant: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Fetch one Service Grant by grt_ ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("ServiceGrant", self._transport.request(
+            operation="getServiceGrant",
+            method="GET",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_service_grant(
+        self,
+        grant: str,
+        body: ServiceGrantUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Update, enable/disable, or change the scope/actions of an existing Service Grant.
+
+        Needs ``compute:manage``.
+        """
+        return cast("ServiceGrant", self._transport.request(
+            operation="updateServiceGrant",
+            method="PATCH",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_service_grant(
+        self,
+        grant: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Revoke and delete a Service Grant by ID or name.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="deleteServiceGrant",
+            method="DELETE",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def list_regions(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRegionsResponse:
+        """List available ImpulseCompute bare-metal regions, live host capacity, local NVMe pool readiness, and
+        regional SSH gateway hostnames.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRegionsResponse", self._transport.request(
+            operation="listRegions",
+            method="GET",
+            path="/regions",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_volumes(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListVolumesResponse:
+        """List persistent local bare-metal NVMe volumes in this environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListVolumesResponse", self._transport.request(
+            operation="listVolumes",
+            method="GET",
+            path="/volumes",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_volume(
+        self,
+        body: VolumeCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Create a persistent local bare-metal NVMe ext4 volume (optionally restored from an object-storage
+        snapshot in any region).
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", self._transport.request(
+            operation="createVolume",
+            method="POST",
+            path="/volumes",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_volume(
+        self,
+        volume: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Fetch one persistent NVMe volume by vol_ ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("Volume", self._transport.request(
+            operation="getVolume",
+            method="GET",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_volume(
+        self,
+        volume: str,
+        body: VolumeUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Extend volume capacity (GiB) or update mount_path and automated object-storage snapshot schedule.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", self._transport.request(
+            operation="updateVolume",
+            method="PATCH",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_volume(
+        self,
+        volume: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a detached persistent NVMe volume.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="deleteVolume",
+            method="DELETE",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def attach_volume(
+        self,
+        volume: str,
+        body: VolumeAttach,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Attach a local NVMe persistent volume exclusively to a worker or sandbox at mount_path (/dev/vdc ->
+        /data).
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", self._transport.request(
+            operation="attachVolume",
+            method="POST",
+            path="/volumes/{}/actions/attach".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def detach_volume(
+        self,
+        volume: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Detach a persistent NVMe volume from its currently attached workload.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", self._transport.request(
+            operation="detachVolume",
+            method="POST",
+            path="/volumes/{}/actions/detach".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_volume_snapshots(
+        self,
+        volume: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListVolumeSnapshotsResponse:
+        """List point-in-time object-storage snapshots for a volume.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListVolumeSnapshotsResponse", self._transport.request(
+            operation="listVolumeSnapshots",
+            method="GET",
+            path="/volumes/{}/snapshots".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_volume_snapshot(
+        self,
+        volume: str,
+        body: Optional[VolumeSnapshotCreate] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> VolumeSnapshot:
+        """Capture an on-demand object-storage snapshot of a local NVMe volume for backup or cross-region
+        restore.
+
+        Needs ``compute:manage``.
+        """
+        return cast("VolumeSnapshot", self._transport.request(
+            operation="createVolumeSnapshot",
+            method="POST",
+            path="/volumes/{}/snapshots".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_volume_snapshot(
+        self,
+        volume: str,
+        snapshot: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a volume snapshot by vsn_ ID or name.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="deleteVolumeSnapshot",
+            method="DELETE",
+            path="/volumes/{}/snapshots/{}".format(_p(volume), _p(snapshot)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def list_runner_pools(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRunnerPoolsResponse:
+        """List ephemeral Firecracker CI runner pools in the environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRunnerPoolsResponse", self._transport.request(
+            operation="listRunnerPools",
+            method="GET",
+            path="/runners/pools",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def create_runner_pool(
+        self,
+        body: CIRunnerPoolCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Create an ephemeral Firecracker CI runner pool and generate its HMAC webhook secret.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", self._transport.request(
+            operation="createRunnerPool",
+            method="POST",
+            path="/runners/pools",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_runner_pool(
+        self,
+        pool: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Get one CI runner pool by ID (rnp_...) or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("CIRunnerPool", self._transport.request(
+            operation="getRunnerPool",
+            method="GET",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def update_runner_pool(
+        self,
+        pool: str,
+        body: CIRunnerPoolUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Update CI runner pool concurrency, labels, cache volume, or credentials.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", self._transport.request(
+            operation="updateRunnerPool",
+            method="PATCH",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def delete_runner_pool(
+        self,
+        pool: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a CI runner pool and stop accepting webhook dispatches for it.
+
+        Needs ``compute:manage``.
+        """
+        self._transport.request(
+            operation="deleteRunnerPool",
+            method="DELETE",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    def rotate_runner_webhook_secret(
+        self,
+        pool: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Rotate a CI runner pool's HMAC-SHA256 webhook signing secret.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", self._transport.request(
+            operation="rotateRunnerWebhookSecret",
+            method="POST",
+            path="/runners/pools/{}/actions/rotate-webhook-secret".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def list_runner_jobs(
+        self,
+        *,
+        pool: Optional[str] = None,
+        state: Optional[Literal["queued", "booting", "running", "succeeded", "failed", "cancelled", "timed_out", "rejected"]] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRunnerJobsResponse:
+        """List recent ephemeral Firecracker CI runner jobs.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRunnerJobsResponse", self._transport.request(
+            operation="listRunnerJobs",
+            method="GET",
+            path="/runners/jobs",
+            query={"pool": pool, "state": state, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def cancel_runner_job(
+        self,
+        job: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerJob:
+        """Cancel an active CI runner job and immediately destroy its ephemeral Firecracker microVM.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("CIRunnerJob", self._transport.request(
+            operation="cancelRunnerJob",
+            method="POST",
+            path="/runners/jobs/{}/actions/cancel".format(_p(job)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    def get_runner_savings(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerSavings:
+        """Current UTC month CI runner usage, normalized 4-vCPU minutes, and estimated GitHub Actions cost saved.
+
+        Needs ``compute:read``.
+        """
+        return cast("CIRunnerSavings", self._transport.request(
+            operation="getRunnerSavings",
+            method="GET",
+            path="/runners/savings",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
             timeout=timeout,
             extra_headers=extra_headers,
         ))
@@ -6567,6 +8234,252 @@ class AsyncApi:
             extra_headers=extra_headers,
         ))
 
+    async def trigger_function_schedule(
+        self,
+        service: str,
+        schedule: ScheduleId,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> FunctionRun:
+        """Trigger a function schedule immediately.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("FunctionRun", await self._transport.request(
+            operation="triggerFunctionSchedule",
+            method="POST",
+            path="/services/{}/schedules/{}/trigger".format(_p(service), _p(schedule)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_service_slots(
+        self,
+        service: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Inspect production and staging deployment slots for a service.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", await self._transport.request(
+            operation="getServiceSlots",
+            method="GET",
+            path="/services/{}/slots".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Update ImpulseID protection settings for staging and preview URLs.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Dict[str, Any]", await self._transport.request(
+            operation="updateStagingSlot",
+            method="PATCH",
+            path="/services/{}/slots/staging".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def clear_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Clear the service's staging slot and retire its staging instances.
+
+        Needs ``compute:deploy``.
+        """
+        await self._transport.request(
+            operation="clearStagingSlot",
+            method="DELETE",
+            path="/services/{}/slots/staging".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def promote_staging_slot(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Promote the staging slot's built image to production (all-at-once, canary split, or swap).
+
+        Needs ``compute:deploy``.
+        """
+        await self._transport.request(
+            operation="promoteStagingSlot",
+            method="POST",
+            path="/services/{}/slots/staging/promote".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def set_service_canary(
+        self,
+        service: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Start, adjust, promote (100), or abort (0) a manual canary traffic split.
+
+        Needs ``compute:deploy``.
+        """
+        await self._transport.request(
+            operation="setServiceCanary",
+            method="POST",
+            path="/services/{}/canary".format(_p(service)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def get_service_metrics(
+        self,
+        service: str,
+        *,
+        range: Optional[Literal["30m", "1h", "6h", "24h", "7d", "30d"]] = None,
+        slot: Optional[Literal["all", "production", "staging"]] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Get per-service request volume, error rates, latency percentiles, cold starts, and deploy markers.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", await self._transport.request(
+            operation="getServiceMetrics",
+            method="GET",
+            path="/services/{}/metrics".format(_p(service)),
+            query={"range": range, "slot": slot},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_service_issues(
+        self,
+        service: str,
+        *,
+        state: Optional[Literal["active", "resolved", "ignored", "all"]] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """List grouped 5xx, upstream, and crash issues for a service.
+
+        Needs ``compute:read``.
+        """
+        return cast("Dict[str, Any]", await self._transport.request(
+            operation="listServiceIssues",
+            method="GET",
+            path="/services/{}/issues".format(_p(service)),
+            query={"state": state, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_service_issue(
+        self,
+        service: str,
+        issue: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Resolve, reopen, or ignore a grouped service issue.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Dict[str, Any]", await self._transport.request(
+            operation="updateServiceIssue",
+            method="PATCH",
+            path="/services/{}/issues/{}".format(_p(service), _p(issue)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
     async def list_sandboxes(
         self,
         *,
@@ -6749,6 +8662,171 @@ class AsyncApi:
             query=None,
             body=body,
             body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def fork_sandbox(
+        self,
+        sandbox: str,
+        body: Optional[SandboxFork] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Sandbox:
+        """Create a copy-on-write fork of a sandbox (from an existing checkpoint or an automatic live snapshot).
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("Sandbox", await self._transport.request(
+            operation="forkSandbox",
+            method="POST",
+            path="/sandboxes/{}/actions/fork".format(_p(sandbox)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_sandbox_checkpoints(
+        self,
+        sandbox: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListSandboxCheckpointsResponse:
+        """List named checkpoints for a sandbox, newest first.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListSandboxCheckpointsResponse", await self._transport.request(
+            operation="listSandboxCheckpoints",
+            method="GET",
+            path="/sandboxes/{}/checkpoints".format(_p(sandbox)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        body: Optional[SandboxCheckpointCreate] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SandboxCheckpoint:
+        """Capture a named copy-on-write checkpoint of a running or suspended sandbox.
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("SandboxCheckpoint", await self._transport.request(
+            operation="createSandboxCheckpoint",
+            method="POST",
+            path="/sandboxes/{}/checkpoints".format(_p(sandbox)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SandboxCheckpoint:
+        """Get a sandbox checkpoint by ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("SandboxCheckpoint", await self._transport.request(
+            operation="getSandboxCheckpoint",
+            method="GET",
+            path="/sandboxes/{}/checkpoints/{}".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a sandbox checkpoint and reclaim disk space.
+
+        Needs ``compute:sandbox``.
+        """
+        await self._transport.request(
+            operation="deleteSandboxCheckpoint",
+            method="DELETE",
+            path="/sandboxes/{}/checkpoints/{}".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def restore_sandbox_checkpoint(
+        self,
+        sandbox: str,
+        checkpoint: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Sandbox:
+        """Instantly restore a sandbox in-place to a named checkpoint (disk + Firecracker memory snapshot).
+
+        Needs ``compute:sandbox``.
+        """
+        return cast("Sandbox", await self._transport.request(
+            operation="restoreSandboxCheckpoint",
+            method="POST",
+            path="/sandboxes/{}/checkpoints/{}/actions/restore".format(_p(sandbox), _p(checkpoint)),
+            query=None,
+            body=None,
+            body_kind="none",
             mutation=True,
             result="json",
             headers=None,
@@ -7869,6 +9947,784 @@ class AsyncApi:
             result="json",
             headers=None,
             idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_s_s_h_keys(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListSSHKeysResponse:
+        """List registered SSH public keys authorized for regional sandbox SSH & SFTP access.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListSSHKeysResponse", await self._transport.request(
+            operation="listSSHKeys",
+            method="GET",
+            path="/ssh-keys",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_s_s_h_key(
+        self,
+        body: SSHKeyCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> SSHKey:
+        """Register an OpenSSH public key (Ed25519, ECDSA, or RSA >= 2048-bit) for sandbox SSH & SFTP access.
+
+        Needs ``compute:manage``.
+        """
+        return cast("SSHKey", await self._transport.request(
+            operation="createSSHKey",
+            method="POST",
+            path="/ssh-keys",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_s_s_h_key(
+        self,
+        key: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Revoke a registered SSH public key by ID or name.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="deleteSSHKey",
+            method="DELETE",
+            path="/ssh-keys/{}".format(_p(key)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def list_service_grants(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListServiceGrantsResponse:
+        """List Multi-Agent Service Grants (Who -> Can -> On -> Where RBAC rules) in this environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListServiceGrantsResponse", await self._transport.request(
+            operation="listServiceGrants",
+            method="GET",
+            path="/grants",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_service_grant(
+        self,
+        body: ServiceGrantCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Create a Multi-Agent Service Grant (Allow or Deny rule with explicit-deny precedence).
+
+        Needs ``compute:manage``.
+        """
+        return cast("ServiceGrant", await self._transport.request(
+            operation="createServiceGrant",
+            method="POST",
+            path="/grants",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def evaluate_service_grants(
+        self,
+        body: ServiceGrantEvaluateRequest,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrantEvaluateResponse:
+        """Simulate a request against active Service Grants to see whether it is allowed or denied and which
+        grant decided it.
+
+        Needs ``compute:read``.
+        """
+        return cast("ServiceGrantEvaluateResponse", await self._transport.request(
+            operation="evaluateServiceGrants",
+            method="POST",
+            path="/grants/evaluate",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_service_grant(
+        self,
+        grant: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Fetch one Service Grant by grt_ ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("ServiceGrant", await self._transport.request(
+            operation="getServiceGrant",
+            method="GET",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_service_grant(
+        self,
+        grant: str,
+        body: ServiceGrantUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ServiceGrant:
+        """Update, enable/disable, or change the scope/actions of an existing Service Grant.
+
+        Needs ``compute:manage``.
+        """
+        return cast("ServiceGrant", await self._transport.request(
+            operation="updateServiceGrant",
+            method="PATCH",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_service_grant(
+        self,
+        grant: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Revoke and delete a Service Grant by ID or name.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="deleteServiceGrant",
+            method="DELETE",
+            path="/grants/{}".format(_p(grant)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def list_regions(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRegionsResponse:
+        """List available ImpulseCompute bare-metal regions, live host capacity, local NVMe pool readiness, and
+        regional SSH gateway hostnames.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRegionsResponse", await self._transport.request(
+            operation="listRegions",
+            method="GET",
+            path="/regions",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_volumes(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListVolumesResponse:
+        """List persistent local bare-metal NVMe volumes in this environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListVolumesResponse", await self._transport.request(
+            operation="listVolumes",
+            method="GET",
+            path="/volumes",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_volume(
+        self,
+        body: VolumeCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Create a persistent local bare-metal NVMe ext4 volume (optionally restored from an object-storage
+        snapshot in any region).
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", await self._transport.request(
+            operation="createVolume",
+            method="POST",
+            path="/volumes",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_volume(
+        self,
+        volume: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Fetch one persistent NVMe volume by vol_ ID or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("Volume", await self._transport.request(
+            operation="getVolume",
+            method="GET",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_volume(
+        self,
+        volume: str,
+        body: VolumeUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Extend volume capacity (GiB) or update mount_path and automated object-storage snapshot schedule.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", await self._transport.request(
+            operation="updateVolume",
+            method="PATCH",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_volume(
+        self,
+        volume: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a detached persistent NVMe volume.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="deleteVolume",
+            method="DELETE",
+            path="/volumes/{}".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def attach_volume(
+        self,
+        volume: str,
+        body: VolumeAttach,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Attach a local NVMe persistent volume exclusively to a worker or sandbox at mount_path (/dev/vdc ->
+        /data).
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", await self._transport.request(
+            operation="attachVolume",
+            method="POST",
+            path="/volumes/{}/actions/attach".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def detach_volume(
+        self,
+        volume: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> Volume:
+        """Detach a persistent NVMe volume from its currently attached workload.
+
+        Needs ``compute:manage``.
+        """
+        return cast("Volume", await self._transport.request(
+            operation="detachVolume",
+            method="POST",
+            path="/volumes/{}/actions/detach".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_volume_snapshots(
+        self,
+        volume: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListVolumeSnapshotsResponse:
+        """List point-in-time object-storage snapshots for a volume.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListVolumeSnapshotsResponse", await self._transport.request(
+            operation="listVolumeSnapshots",
+            method="GET",
+            path="/volumes/{}/snapshots".format(_p(volume)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_volume_snapshot(
+        self,
+        volume: str,
+        body: Optional[VolumeSnapshotCreate] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> VolumeSnapshot:
+        """Capture an on-demand object-storage snapshot of a local NVMe volume for backup or cross-region
+        restore.
+
+        Needs ``compute:manage``.
+        """
+        return cast("VolumeSnapshot", await self._transport.request(
+            operation="createVolumeSnapshot",
+            method="POST",
+            path="/volumes/{}/snapshots".format(_p(volume)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_volume_snapshot(
+        self,
+        volume: str,
+        snapshot: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a volume snapshot by vsn_ ID or name.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="deleteVolumeSnapshot",
+            method="DELETE",
+            path="/volumes/{}/snapshots/{}".format(_p(volume), _p(snapshot)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def list_runner_pools(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRunnerPoolsResponse:
+        """List ephemeral Firecracker CI runner pools in the environment.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRunnerPoolsResponse", await self._transport.request(
+            operation="listRunnerPools",
+            method="GET",
+            path="/runners/pools",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def create_runner_pool(
+        self,
+        body: CIRunnerPoolCreate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Create an ephemeral Firecracker CI runner pool and generate its HMAC webhook secret.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", await self._transport.request(
+            operation="createRunnerPool",
+            method="POST",
+            path="/runners/pools",
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_runner_pool(
+        self,
+        pool: str,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Get one CI runner pool by ID (rnp_...) or name.
+
+        Needs ``compute:read``.
+        """
+        return cast("CIRunnerPool", await self._transport.request(
+            operation="getRunnerPool",
+            method="GET",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def update_runner_pool(
+        self,
+        pool: str,
+        body: CIRunnerPoolUpdate,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Update CI runner pool concurrency, labels, cache volume, or credentials.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", await self._transport.request(
+            operation="updateRunnerPool",
+            method="PATCH",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=body,
+            body_kind="json",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def delete_runner_pool(
+        self,
+        pool: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        """Delete a CI runner pool and stop accepting webhook dispatches for it.
+
+        Needs ``compute:manage``.
+        """
+        await self._transport.request(
+            operation="deleteRunnerPool",
+            method="DELETE",
+            path="/runners/pools/{}".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="empty",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        )
+
+    async def rotate_runner_webhook_secret(
+        self,
+        pool: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerPool:
+        """Rotate a CI runner pool's HMAC-SHA256 webhook signing secret.
+
+        Needs ``compute:manage``.
+        """
+        return cast("CIRunnerPool", await self._transport.request(
+            operation="rotateRunnerWebhookSecret",
+            method="POST",
+            path="/runners/pools/{}/actions/rotate-webhook-secret".format(_p(pool)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def list_runner_jobs(
+        self,
+        *,
+        pool: Optional[str] = None,
+        state: Optional[Literal["queued", "booting", "running", "succeeded", "failed", "cancelled", "timed_out", "rejected"]] = None,
+        limit: Optional[int] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> ListRunnerJobsResponse:
+        """List recent ephemeral Firecracker CI runner jobs.
+
+        Needs ``compute:read``.
+        """
+        return cast("ListRunnerJobsResponse", await self._transport.request(
+            operation="listRunnerJobs",
+            method="GET",
+            path="/runners/jobs",
+            query={"pool": pool, "state": state, "limit": limit},
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def cancel_runner_job(
+        self,
+        job: str,
+        *,
+        idempotency_key: Optional[str] = None,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerJob:
+        """Cancel an active CI runner job and immediately destroy its ephemeral Firecracker microVM.
+
+        Needs ``compute:deploy``.
+        """
+        return cast("CIRunnerJob", await self._transport.request(
+            operation="cancelRunnerJob",
+            method="POST",
+            path="/runners/jobs/{}/actions/cancel".format(_p(job)),
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=True,
+            result="json",
+            headers=None,
+            idempotency_key=idempotency_key,
+            timeout=timeout,
+            extra_headers=extra_headers,
+        ))
+
+    async def get_runner_savings(
+        self,
+        *,
+        timeout: Optional[float] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+    ) -> CIRunnerSavings:
+        """Current UTC month CI runner usage, normalized 4-vCPU minutes, and estimated GitHub Actions cost saved.
+
+        Needs ``compute:read``.
+        """
+        return cast("CIRunnerSavings", await self._transport.request(
+            operation="getRunnerSavings",
+            method="GET",
+            path="/runners/savings",
+            query=None,
+            body=None,
+            body_kind="none",
+            mutation=False,
+            result="json",
+            headers=None,
+            idempotency_key=None,
             timeout=timeout,
             extra_headers=extra_headers,
         ))

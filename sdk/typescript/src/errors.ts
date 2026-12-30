@@ -205,3 +205,69 @@ export function statusOf(code: string): number {
   }
   return 500;
 }
+
+/** A Platform API error payload: either Platform's `{ error, code? }` shape or an RFC 7807 problem object. */
+export interface PlatformProblem {
+  error?: string;
+  code?: string;
+  message?: string;
+  type?: string;
+  title?: string;
+  status?: number;
+  detail?: string;
+  request_id?: string;
+  retryable?: boolean;
+  retry_after?: number | null;
+  [key: string]: unknown;
+}
+
+/** The Platform API answered with an error (or `unexpected_response` when the answer was not valid JSON). */
+export class PlatformError extends ImpulseComputeError {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail: string | undefined;
+  readonly requestId: string | undefined;
+  readonly retryable: boolean;
+  readonly retryAfter: number | undefined;
+  readonly problem: PlatformProblem | undefined;
+  readonly attempts: number;
+
+  constructor(init: {
+    status: number;
+    code: string;
+    title: string;
+    detail?: string | undefined;
+    requestId?: string | undefined;
+    retryable?: boolean | undefined;
+    retryAfter?: number | undefined;
+    problem?: PlatformProblem | undefined;
+    attempts?: number | undefined;
+  }) {
+    const where = [String(init.status), init.requestId ? `request ${init.requestId}` : ""].filter(Boolean).join(", ");
+    super(`${init.code}: ${init.detail || init.title} (${where})`);
+    this.status = init.status;
+    this.code = init.code;
+    this.title = init.title;
+    this.detail = init.detail;
+    this.requestId = init.requestId;
+    this.retryable = init.retryable ?? false;
+    this.retryAfter = init.retryAfter;
+    this.problem = init.problem;
+    this.attempts = init.attempts ?? 1;
+  }
+}
+
+/** The Platform API could not be reached, or did not answer in time, after the call's retries. */
+export class PlatformConnectionError extends ImpulseComputeError {
+  readonly requestId: string | undefined;
+  readonly attempts: number;
+  readonly timedOut: boolean;
+
+  constructor(message: string, init: { cause?: unknown; requestId?: string; attempts?: number; timedOut?: boolean } = {}) {
+    super(message, { cause: init.cause });
+    this.requestId = init.requestId;
+    this.attempts = init.attempts ?? 1;
+    this.timedOut = init.timedOut ?? false;
+  }
+}

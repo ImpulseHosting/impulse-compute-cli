@@ -99,6 +99,23 @@ export interface Limits {
    */
   egress_slowed_mbps?: number;
   /**
+   * Maximum concurrent ephemeral Firecracker CI runner microVMs active at once across all runner pools in the
+   * environment. Jobs arriving while all slots are busy remain queued up to 15 minutes and auto-dispatch as
+   * slots free up.
+   */
+  ci_runner_concurrency?: number;
+  /**
+   * Monthly hard cap of normalized 4-vCPU CI runner minutes (UTC calendar month). An alert fires at 80% usage
+   * and new runner launches are blocked at 100% with $0 overage charges until a CI Runner Pack is added or
+   * the month resets.
+   */
+  ci_runner_minutes_month?: number;
+  /**
+   * Largest single ephemeral CI runner VM vCPU profile allowed (2, 4, 8, or 16 vCPU). Base plans include
+   * 2/4/8 vCPU; CI Runner Packs unlock up to 16 vCPU.
+   */
+  ci_runner_max_vcpu?: number;
+  /**
    * Whether services may stay always on (idle_suspend null).
    */
   always_on_allowed?: boolean;
@@ -580,6 +597,11 @@ export interface DeploymentGit {
 
 export interface DeploymentCreate {
   source: Source;
+  /**
+   * Target deployment slot (defaults to production; use staging to smoke-test before promoting). Default:
+   * `production`
+   */
+  slot?: "production" | "staging";
   message?: string;
   /**
    * How the request says it was made, recorded as the deployment's trigger. The client's word, never used to
@@ -1148,10 +1170,23 @@ export interface Sandbox {
   idle_suspend?: string | null;
   firewall_policy?: string;
   labels?: Record<string, string>;
+  persistent?: boolean;
   /**
    * An RFC 3339 time.
    */
-  expires_at: string;
+  expires_at: string | null;
+  parent_sandbox_id?: string | null;
+  forked_from_checkpoint_id?: string | null;
+  /**
+   * Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint (port 6080).
+   * access_token and signed_url are returned once on creation (rotate port 6080 token to mint a fresh
+   * session).
+   */
+  desktop?: SandboxDesktop | null;
+  /**
+   * Regional SSH & SFTP gateway connection metadata for this sandbox.
+   */
+  ssh?: SandboxSsh | null;
   /**
    * An RFC 3339 time.
    */
@@ -1168,6 +1203,30 @@ export interface Sandbox {
    * What it acts as (null for a sandbox made without act_as). Never the token.
    */
   act_as?: SandboxActAs | null;
+}
+
+/**
+ * Present on desktop-browser sandboxes; private token-gated noVNC desktop endpoint (port 6080). access_token
+ * and signed_url are returned once on creation (rotate port 6080 token to mint a fresh session).
+ */
+export interface SandboxDesktop {
+  port?: number;
+  public?: boolean;
+  url?: string;
+  novnc_url?: string;
+  access_token?: string;
+  signed_url?: string;
+}
+
+/**
+ * Regional SSH & SFTP gateway connection metadata for this sandbox.
+ */
+export interface SandboxSsh {
+  host?: string;
+  port?: number;
+  user?: string;
+  command?: string;
+  sftp_command?: string;
 }
 
 export interface SandboxGrant {
@@ -1201,10 +1260,18 @@ export interface SandboxActAs {
 export interface SandboxCreate {
   name?: Name;
   /**
-   * Built-in node | deno | base, or a custom template name. Default: `base`
+   * Built-in base | node | deno | impulse-shell | desktop-browser (2 vCPU / 2048 MiB, Xfce + Chromium +
+   * Playwright + private noVNC :6080), or a custom template name. Default: `base`
    */
   template?: string;
-  ttl?: Duration;
+  /**
+   * Duration such as 30m (10s..2160h), or "persistent" for no automatic TTL expiration.
+   */
+  ttl?: string;
+  /**
+   * When true, disables automatic TTL expiration; the sandbox still sleeps on idle_suspend. Default: `false`
+   */
+  persistent?: boolean;
   /**
    * Default: `10m`
    */
@@ -1314,6 +1381,53 @@ export interface SandboxCreateActAs {
 
 export interface SandboxExtend {
   ttl: Duration;
+}
+
+export interface SandboxFork {
+  name?: Name;
+  /**
+   * Existing checkpoint ID (chk_...) or name on the source sandbox; omitted captures a live snapshot
+   * automatically.
+   */
+  checkpoint?: string;
+  /**
+   * Duration such as 1h, or "persistent".
+   */
+  ttl?: string;
+  persistent?: boolean;
+  idle_suspend?: string | null;
+  vcpu?: number;
+  memory_mb?: number;
+  firewall_policy?: string;
+  labels?: Record<string, string>;
+  env?: Record<string, string>;
+  secrets?: string[];
+}
+
+export interface ListSandboxCheckpointsResponse {
+  items: SandboxCheckpoint[];
+}
+
+export interface SandboxCheckpoint {
+  id: TypedId;
+  sandbox_id: TypedId;
+  name: string;
+  description?: string;
+  host_id: TypedId;
+  vmm: string;
+  mem_bytes?: number;
+  mem_allocated_bytes?: number;
+  disk_bytes?: number;
+  size_bytes: number;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+}
+
+export interface SandboxCheckpointCreate {
+  name?: string;
+  description?: string;
 }
 
 export interface SandboxActAsReplace {
@@ -1818,7 +1932,7 @@ export interface Domain {
 
 export interface Alert {
   id: string;
-  kind: "usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability";
+  kind: "usage" | "tracing_paused" | "disk" | "held" | "refused" | "domain" | "vulnerability" | "ci_runner";
   /**
    * A limit's name; a service's ID; a refusal's site and limit (wake:concurrent_vcpu); a domain's ID.
    */
@@ -1988,6 +2102,441 @@ export interface FirewallPolicyWrite {
    * is accepted with a warning: it lets the workload reach any public address.
    */
   allow?: string[];
+}
+
+export interface ListSSHKeysResponse {
+  items: SSHKey[];
+}
+
+export interface SSHKey {
+  id: TypedId;
+  name: string;
+  key_type: string;
+  fingerprint: string;
+  public_key: string;
+  /**
+   * An RFC 3339 time.
+   */
+  last_used_at?: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+}
+
+export interface SSHKeyCreate {
+  name: string;
+  public_key: string;
+}
+
+export interface ListServiceGrantsResponse {
+  items: ServiceGrant[];
+}
+
+export interface ServiceGrant {
+  id: TypedId;
+  name: string;
+  description: string;
+  enabled: boolean;
+  status: "active" | "disabled" | "expired";
+  effect: "allow" | "deny";
+  who: ServiceGrantWho;
+  can: ServiceGrantAction[];
+  on: ServiceGrantOn;
+  where: ServiceGrantWhere;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  updated_at: string;
+}
+
+export interface ServiceGrantWho {
+  type: "api_key" | "sandbox_label" | "mcp_client" | "any";
+  selector: string;
+}
+
+export type ServiceGrantAction = "read" | "exec" | "files" | "checkpoint" | "fork" | "ssh" | "deploy" | "invoke" | "secrets:read" | "*";
+
+export interface ServiceGrantOn {
+  type: "worker" | "sandbox" | "secret" | "any";
+  selector: string;
+}
+
+export interface ServiceGrantWhere {
+  slot?: "*" | "production" | "staging" | "preview";
+  region?: string;
+  /**
+   * An RFC 3339 time.
+   */
+  expires_at?: string | null;
+}
+
+export interface ServiceGrantCreate {
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  effect: "allow" | "deny";
+  who: ServiceGrantWho;
+  can: ServiceGrantAction[];
+  on: ServiceGrantOn;
+  where?: ServiceGrantWhere;
+}
+
+export interface ServiceGrantEvaluateRequest {
+  principal_type: "api_key" | "sandbox_label" | "mcp_client";
+  principal: string;
+  principal_labels?: Record<string, string>;
+  action: "read" | "exec" | "files" | "checkpoint" | "fork" | "ssh" | "deploy" | "invoke" | "secrets:read";
+  resource_type: "worker" | "sandbox" | "secret";
+  resource: string;
+  resource_labels?: Record<string, string>;
+  slot?: "" | "*" | "production" | "staging" | "preview";
+  region?: string;
+}
+
+export interface ServiceGrantEvaluateResponse {
+  allowed: boolean;
+  decision: "allow" | "deny";
+  reason: "explicit_deny" | "matched_allow" | "default_deny";
+  explanation: string;
+  evaluated_count: number;
+  skipped_inactive: number;
+  deciding_grant: ServiceGrantMatch | null;
+  matched_grants: ServiceGrantMatch[];
+}
+
+export interface ServiceGrantMatch {
+  id: TypedId;
+  name: string;
+  effect: "allow" | "deny";
+  who: ServiceGrantWho;
+  can: ServiceGrantAction[];
+  on: ServiceGrantOn;
+  where: ServiceGrantMatchWhere;
+}
+
+export interface ServiceGrantMatchWhere {
+  slot?: string;
+  region?: string;
+}
+
+export interface ServiceGrantUpdate {
+  name?: string;
+  description?: string;
+  enabled?: boolean;
+  effect?: "allow" | "deny";
+  who?: ServiceGrantUpdateWho;
+  can?: ServiceGrantAction[];
+  on?: ServiceGrantUpdateOn;
+  where?: ServiceGrantUpdateWhere;
+}
+
+export interface ServiceGrantUpdateWho {
+  type?: "api_key" | "sandbox_label" | "mcp_client" | "any";
+  selector?: string;
+}
+
+export interface ServiceGrantUpdateOn {
+  type?: "worker" | "sandbox" | "secret" | "any";
+  selector?: string;
+}
+
+export interface ServiceGrantUpdateWhere {
+  slot?: "*" | "production" | "staging" | "preview";
+  region?: string;
+  /**
+   * RFC 3339 timestamp, or empty string to clear expiration.
+   */
+  expires_at?: string;
+}
+
+export interface ListRegionsResponse {
+  default_region: string;
+  items: Region[];
+}
+
+export interface Region {
+  code: string;
+  name: string;
+  country: string;
+  status: "live" | "planned";
+  default: boolean;
+  online_hosts: number;
+  total_vcpus?: number;
+  free_vcpus?: number;
+  total_memory_mb?: number;
+  free_memory_mb?: number;
+  local_nvme_pool: boolean;
+  ssh_gateway_host: string;
+}
+
+export interface ListVolumesResponse {
+  items: Volume[];
+}
+
+export interface Volume {
+  id: TypedId;
+  name: string;
+  region: string;
+  host_id?: string | null;
+  storage_tier: string;
+  filesystem: string;
+  size_gb: number;
+  mount_path: string;
+  state: "creating" | "ready" | "attached" | "snapshotting" | "deleting" | "deleted";
+  attached_to?: VolumeAttachedToVariant1 | null;
+  snapshot_schedule: "off" | "hourly" | "daily" | "weekly";
+  snapshot_retention: number;
+  restored_from_snapshot_id?: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  updated_at: string;
+}
+
+export interface VolumeAttachedToVariant1 {
+  type: "service" | "sandbox";
+  id: string;
+  mount_path: string;
+}
+
+export interface VolumeCreate {
+  name: string;
+  region?: "dfw" | "lax" | "ewr" | "fra";
+  size_gb?: number;
+  mount_path?: string;
+  snapshot_schedule?: "off" | "hourly" | "daily" | "weekly";
+  snapshot_retention?: number;
+  snapshot_id?: TypedId;
+}
+
+export interface VolumeUpdate {
+  size_gb?: number;
+  mount_path?: string;
+  snapshot_schedule?: "off" | "hourly" | "daily" | "weekly";
+  snapshot_retention?: number;
+}
+
+export interface VolumeAttach {
+  workload_type: "service" | "sandbox";
+  workload: string;
+  mount_path?: string;
+}
+
+export interface ListVolumeSnapshotsResponse {
+  items: VolumeSnapshot[];
+}
+
+export interface VolumeSnapshot {
+  id: TypedId;
+  volume_id: TypedId;
+  volume_name: string;
+  name: string;
+  region: string;
+  size_gb: number;
+  size_bytes: number;
+  sha256?: string;
+  object_key: string;
+  storage_backend: string;
+  trigger: "manual" | "scheduled";
+  state: "creating" | "ready" | "failed" | "deleted";
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+}
+
+export interface VolumeSnapshotCreate {
+  name?: string;
+}
+
+export interface ListRunnerPoolsResponse {
+  items: CIRunnerPool[];
+}
+
+export interface CIRunnerPool {
+  id: string;
+  name: string;
+  provider: "github" | "gitlab" | "azure_devops" | "jenkins";
+  scope: "repo" | "org";
+  target: string;
+  region: string;
+  labels: string[];
+  default_size: "2cpu" | "4cpu" | "8cpu" | "16cpu";
+  max_concurrent: number;
+  timeout_minutes: number;
+  scratch_gb: number;
+  cache_volume_id?: string | null;
+  firewall_policy?: string | null;
+  allow_public_forks: boolean;
+  alert_on_failure: boolean;
+  enabled: boolean;
+  has_github_token: boolean;
+  github_installation_id?: number | null;
+  webhook_url: string;
+  /**
+   * Returned once on creation or rotation.
+   */
+  webhook_secret?: string;
+  yaml_snippet: string;
+  /**
+   * An RFC 3339 time.
+   */
+  created_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  updated_at: string;
+}
+
+export interface CIRunnerPoolCreate {
+  name: string;
+  /**
+   * Default: `github`
+   */
+  provider?: "github";
+  /**
+   * Default: `repo`
+   */
+  scope?: "repo" | "org";
+  target: string;
+  /**
+   * Default: `dfw`
+   */
+  region?: string;
+  labels?: string[];
+  /**
+   * Default: `4cpu`
+   */
+  default_size?: "2cpu" | "4cpu" | "8cpu" | "16cpu";
+  /**
+   * Default: `2`
+   */
+  max_concurrent?: number;
+  /**
+   * Default: `60`
+   */
+  timeout_minutes?: number;
+  /**
+   * Default: `20`
+   */
+  scratch_gb?: number;
+  cache_volume_id?: string;
+  firewall_policy?: string;
+  /**
+   * Default: `false`
+   */
+  allow_public_forks?: boolean;
+  /**
+   * Default: `true`
+   */
+  alert_on_failure?: boolean;
+  /**
+   * Default: `true`
+   */
+  enabled?: boolean;
+  /**
+   * Fine-grained PAT with repository Administration (read/write) or org Self-hosted runners (read/write) to
+   * mint single-use JIT runner configs.
+   */
+  github_token?: string;
+  github_installation_id?: number;
+}
+
+export interface CIRunnerPoolUpdate {
+  region?: string;
+  labels?: string[];
+  default_size?: "2cpu" | "4cpu" | "8cpu" | "16cpu";
+  max_concurrent?: number;
+  timeout_minutes?: number;
+  scratch_gb?: number;
+  cache_volume_id?: string;
+  firewall_policy?: string;
+  allow_public_forks?: boolean;
+  alert_on_failure?: boolean;
+  enabled?: boolean;
+  github_token?: string;
+  github_installation_id?: number;
+}
+
+export interface ListRunnerJobsResponse {
+  items: CIRunnerJob[];
+}
+
+export interface CIRunnerJob {
+  id: string;
+  pool_id: string;
+  provider: string;
+  external_job_id: string;
+  external_run_id?: string;
+  repository: string;
+  workflow_name?: string;
+  job_name: string;
+  branch?: string;
+  commit_sha?: string;
+  html_url?: string;
+  requested_label?: string;
+  size_profile: "2cpu" | "4cpu" | "8cpu" | "16cpu";
+  vcpus: number;
+  memory_mb: number;
+  region: string;
+  sandbox_id?: string | null;
+  state: "queued" | "booting" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out" | "rejected";
+  conclusion?: string | null;
+  error_message?: string | null;
+  duration_seconds: number;
+  billed_4cpu_minutes: number;
+  github_equiv_usd: number;
+  /**
+   * An RFC 3339 time.
+   */
+  queued_at: string;
+  /**
+   * An RFC 3339 time.
+   */
+  started_at?: string | null;
+  /**
+   * An RFC 3339 time.
+   */
+  completed_at?: string | null;
+}
+
+export interface CIRunnerSavings {
+  month: string;
+  pools_count: number;
+  total_jobs: number;
+  succeeded_jobs: number;
+  failed_jobs: number;
+  active_jobs: number;
+  queued_jobs: number;
+  total_seconds: number;
+  billed_4cpu_minutes: number;
+  included_4cpu_minutes: number;
+  max_concurrent_runners: number;
+  max_runner_vcpus: number;
+  github_equiv_usd: number;
+  estimated_impulse_usd: number;
+  estimated_savings_usd: number;
+  estimated_savings_pct: number;
+  runner_template_ready: boolean;
+  profiles: CIRunnerSavingsProfilesItem[];
+}
+
+export interface CIRunnerSavingsProfilesItem {
+  code: string;
+  label: string;
+  vcpus: number;
+  memory_mb: number;
+  norm_4cpu_multiplier: number;
+  github_usd_per_min: number;
 }
 
 export interface Usage {
@@ -2307,6 +2856,10 @@ export interface AlertWebhookTest {
 export interface SourceConfig {
   type: "none" | "git_push" | "github";
   branch: string;
+  /**
+   * Optional GitHub branch whose pushes auto-deploy to the built-in staging slot.
+   */
+  staging_branch?: string | null;
   root: string;
   builder?: string;
   repository?: string | null;
@@ -2355,6 +2908,10 @@ export interface SourceConfigWriteGithub {
    * The branch whose pushes deploy: the repository's default branch when not given.
    */
   branch?: string;
+  /**
+   * Optional branch whose pushes auto-deploy straight to the built-in staging slot.
+   */
+  staging_branch?: string | null;
   /**
    * Default: `.`
    */
@@ -3410,6 +3967,87 @@ export class Api {
   }
 
   /**
+   * Trigger a function schedule immediately.
+   *
+   * Needs `compute:deploy`.
+   */
+  triggerFunctionSchedule(service: string, schedule: ScheduleId, options?: RequestOptions): Promise<FunctionRun> {
+    return this.transport.request({ operation: "triggerFunctionSchedule", method: "POST", path: `/services/${encodeURIComponent(String(service))}/schedules/${encodeURIComponent(String(schedule))}/trigger`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<FunctionRun>;
+  }
+
+  /**
+   * Inspect production and staging deployment slots for a service.
+   *
+   * Needs `compute:read`.
+   */
+  getServiceSlots(service: string, options?: RequestOptions): Promise<Record<string, unknown>> {
+    return this.transport.request({ operation: "getServiceSlots", method: "GET", path: `/services/${encodeURIComponent(String(service))}/slots`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Record<string, unknown>>;
+  }
+
+  /**
+   * Update ImpulseID protection settings for staging and preview URLs.
+   *
+   * Needs `compute:manage`.
+   */
+  updateStagingSlot(service: string, options?: RequestOptions): Promise<Record<string, unknown>> {
+    return this.transport.request({ operation: "updateStagingSlot", method: "PATCH", path: `/services/${encodeURIComponent(String(service))}/slots/staging`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<Record<string, unknown>>;
+  }
+
+  /**
+   * Clear the service's staging slot and retire its staging instances.
+   *
+   * Needs `compute:deploy`.
+   */
+  clearStagingSlot(service: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "clearStagingSlot", method: "DELETE", path: `/services/${encodeURIComponent(String(service))}/slots/staging`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Promote the staging slot's built image to production (all-at-once, canary split, or swap).
+   *
+   * Needs `compute:deploy`.
+   */
+  promoteStagingSlot(service: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "promoteStagingSlot", method: "POST", path: `/services/${encodeURIComponent(String(service))}/slots/staging/promote`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Start, adjust, promote (100), or abort (0) a manual canary traffic split.
+   *
+   * Needs `compute:deploy`.
+   */
+  setServiceCanary(service: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "setServiceCanary", method: "POST", path: `/services/${encodeURIComponent(String(service))}/canary`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Get per-service request volume, error rates, latency percentiles, cold starts, and deploy markers.
+   *
+   * Needs `compute:read`.
+   */
+  getServiceMetrics(service: string, query?: { range?: "30m" | "1h" | "6h" | "24h" | "7d" | "30d"; slot?: "all" | "production" | "staging" }, options?: RequestOptions): Promise<Record<string, unknown>> {
+    return this.transport.request({ operation: "getServiceMetrics", method: "GET", path: `/services/${encodeURIComponent(String(service))}/metrics`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Record<string, unknown>>;
+  }
+
+  /**
+   * List grouped 5xx, upstream, and crash issues for a service.
+   *
+   * Needs `compute:read`.
+   */
+  listServiceIssues(service: string, query?: { state?: "active" | "resolved" | "ignored" | "all"; limit?: number }, options?: RequestOptions): Promise<Record<string, unknown>> {
+    return this.transport.request({ operation: "listServiceIssues", method: "GET", path: `/services/${encodeURIComponent(String(service))}/issues`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Record<string, unknown>>;
+  }
+
+  /**
+   * Resolve, reopen, or ignore a grouped service issue.
+   *
+   * Needs `compute:manage`.
+   */
+  updateServiceIssue(service: string, issue: string, options?: RequestOptions): Promise<Record<string, unknown>> {
+    return this.transport.request({ operation: "updateServiceIssue", method: "PATCH", path: `/services/${encodeURIComponent(String(service))}/issues/${encodeURIComponent(String(issue))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<Record<string, unknown>>;
+  }
+
+  /**
    * List sandboxes.
    *
    * Needs `compute:read`.
@@ -3470,6 +4108,60 @@ export class Api {
    */
   extendSandbox(sandbox: string, body: SandboxExtend, options?: RequestOptions): Promise<Sandbox> {
     return this.transport.request({ operation: "extendSandbox", method: "POST", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/actions/extend`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Sandbox>;
+  }
+
+  /**
+   * Create a copy-on-write fork of a sandbox (from an existing checkpoint or an automatic live snapshot).
+   *
+   * Needs `compute:sandbox`.
+   */
+  forkSandbox(sandbox: string, body?: SandboxFork, options?: RequestOptions): Promise<Sandbox> {
+    return this.transport.request({ operation: "forkSandbox", method: "POST", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/actions/fork`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Sandbox>;
+  }
+
+  /**
+   * List named checkpoints for a sandbox, newest first.
+   *
+   * Needs `compute:read`.
+   */
+  listSandboxCheckpoints(sandbox: string, options?: RequestOptions): Promise<ListSandboxCheckpointsResponse> {
+    return this.transport.request({ operation: "listSandboxCheckpoints", method: "GET", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/checkpoints`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListSandboxCheckpointsResponse>;
+  }
+
+  /**
+   * Capture a named copy-on-write checkpoint of a running or suspended sandbox.
+   *
+   * Needs `compute:sandbox`.
+   */
+  createSandboxCheckpoint(sandbox: string, body?: SandboxCheckpointCreate, options?: RequestOptions): Promise<SandboxCheckpoint> {
+    return this.transport.request({ operation: "createSandboxCheckpoint", method: "POST", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/checkpoints`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<SandboxCheckpoint>;
+  }
+
+  /**
+   * Get a sandbox checkpoint by ID or name.
+   *
+   * Needs `compute:read`.
+   */
+  getSandboxCheckpoint(sandbox: string, checkpoint: string, options?: RequestOptions): Promise<SandboxCheckpoint> {
+    return this.transport.request({ operation: "getSandboxCheckpoint", method: "GET", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/checkpoints/${encodeURIComponent(String(checkpoint))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<SandboxCheckpoint>;
+  }
+
+  /**
+   * Delete a sandbox checkpoint and reclaim disk space.
+   *
+   * Needs `compute:sandbox`.
+   */
+  deleteSandboxCheckpoint(sandbox: string, checkpoint: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteSandboxCheckpoint", method: "DELETE", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/checkpoints/${encodeURIComponent(String(checkpoint))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Instantly restore a sandbox in-place to a named checkpoint (disk + Firecracker memory snapshot).
+   *
+   * Needs `compute:sandbox`.
+   */
+  restoreSandboxCheckpoint(sandbox: string, checkpoint: string, options?: RequestOptions): Promise<Sandbox> {
+    return this.transport.request({ operation: "restoreSandboxCheckpoint", method: "POST", path: `/sandboxes/${encodeURIComponent(String(sandbox))}/checkpoints/${encodeURIComponent(String(checkpoint))}/actions/restore`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<Sandbox>;
   }
 
   /**
@@ -3929,6 +4621,271 @@ export class Api {
    */
   createFirewallPolicy(body: FirewallPolicyWrite, options?: RequestOptions): Promise<FirewallPolicy> {
     return this.transport.request({ operation: "createFirewallPolicy", method: "POST", path: `/firewall-policies`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<FirewallPolicy>;
+  }
+
+  /**
+   * List registered SSH public keys authorized for regional sandbox SSH & SFTP access.
+   *
+   * Needs `compute:read`.
+   */
+  listSSHKeys(options?: RequestOptions): Promise<ListSSHKeysResponse> {
+    return this.transport.request({ operation: "listSSHKeys", method: "GET", path: `/ssh-keys`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListSSHKeysResponse>;
+  }
+
+  /**
+   * Register an OpenSSH public key (Ed25519, ECDSA, or RSA >= 2048-bit) for sandbox SSH & SFTP access.
+   *
+   * Needs `compute:manage`.
+   */
+  createSSHKey(body: SSHKeyCreate, options?: RequestOptions): Promise<SSHKey> {
+    return this.transport.request({ operation: "createSSHKey", method: "POST", path: `/ssh-keys`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<SSHKey>;
+  }
+
+  /**
+   * Revoke a registered SSH public key by ID or name.
+   *
+   * Needs `compute:manage`.
+   */
+  deleteSSHKey(key: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteSSHKey", method: "DELETE", path: `/ssh-keys/${encodeURIComponent(String(key))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * List Multi-Agent Service Grants (Who -> Can -> On -> Where RBAC rules) in this environment.
+   *
+   * Needs `compute:read`.
+   */
+  listServiceGrants(options?: RequestOptions): Promise<ListServiceGrantsResponse> {
+    return this.transport.request({ operation: "listServiceGrants", method: "GET", path: `/grants`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListServiceGrantsResponse>;
+  }
+
+  /**
+   * Create a Multi-Agent Service Grant (Allow or Deny rule with explicit-deny precedence).
+   *
+   * Needs `compute:manage`.
+   */
+  createServiceGrant(body: ServiceGrantCreate, options?: RequestOptions): Promise<ServiceGrant> {
+    return this.transport.request({ operation: "createServiceGrant", method: "POST", path: `/grants`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<ServiceGrant>;
+  }
+
+  /**
+   * Simulate a request against active Service Grants to see whether it is allowed or denied and which grant
+   * decided it.
+   *
+   * Needs `compute:read`.
+   */
+  evaluateServiceGrants(body: ServiceGrantEvaluateRequest, options?: RequestOptions): Promise<ServiceGrantEvaluateResponse> {
+    return this.transport.request({ operation: "evaluateServiceGrants", method: "POST", path: `/grants/evaluate`, query: undefined, body: body, bodyKind: "json", mutation: false, result: "json", headers: undefined }, options) as Promise<ServiceGrantEvaluateResponse>;
+  }
+
+  /**
+   * Fetch one Service Grant by grt_ ID or name.
+   *
+   * Needs `compute:read`.
+   */
+  getServiceGrant(grant: string, options?: RequestOptions): Promise<ServiceGrant> {
+    return this.transport.request({ operation: "getServiceGrant", method: "GET", path: `/grants/${encodeURIComponent(String(grant))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ServiceGrant>;
+  }
+
+  /**
+   * Update, enable/disable, or change the scope/actions of an existing Service Grant.
+   *
+   * Needs `compute:manage`.
+   */
+  updateServiceGrant(grant: string, body: ServiceGrantUpdate, options?: RequestOptions): Promise<ServiceGrant> {
+    return this.transport.request({ operation: "updateServiceGrant", method: "PATCH", path: `/grants/${encodeURIComponent(String(grant))}`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<ServiceGrant>;
+  }
+
+  /**
+   * Revoke and delete a Service Grant by ID or name.
+   *
+   * Needs `compute:manage`.
+   */
+  deleteServiceGrant(grant: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteServiceGrant", method: "DELETE", path: `/grants/${encodeURIComponent(String(grant))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * List available ImpulseCompute bare-metal regions, live host capacity, local NVMe pool readiness, and
+   * regional SSH gateway hostnames.
+   *
+   * Needs `compute:read`.
+   */
+  listRegions(options?: RequestOptions): Promise<ListRegionsResponse> {
+    return this.transport.request({ operation: "listRegions", method: "GET", path: `/regions`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListRegionsResponse>;
+  }
+
+  /**
+   * List persistent local bare-metal NVMe volumes in this environment.
+   *
+   * Needs `compute:read`.
+   */
+  listVolumes(options?: RequestOptions): Promise<ListVolumesResponse> {
+    return this.transport.request({ operation: "listVolumes", method: "GET", path: `/volumes`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListVolumesResponse>;
+  }
+
+  /**
+   * Create a persistent local bare-metal NVMe ext4 volume (optionally restored from an object-storage
+   * snapshot in any region).
+   *
+   * Needs `compute:manage`.
+   */
+  createVolume(body: VolumeCreate, options?: RequestOptions): Promise<Volume> {
+    return this.transport.request({ operation: "createVolume", method: "POST", path: `/volumes`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Volume>;
+  }
+
+  /**
+   * Fetch one persistent NVMe volume by vol_ ID or name.
+   *
+   * Needs `compute:read`.
+   */
+  getVolume(volume: string, options?: RequestOptions): Promise<Volume> {
+    return this.transport.request({ operation: "getVolume", method: "GET", path: `/volumes/${encodeURIComponent(String(volume))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<Volume>;
+  }
+
+  /**
+   * Extend volume capacity (GiB) or update mount_path and automated object-storage snapshot schedule.
+   *
+   * Needs `compute:manage`.
+   */
+  updateVolume(volume: string, body: VolumeUpdate, options?: RequestOptions): Promise<Volume> {
+    return this.transport.request({ operation: "updateVolume", method: "PATCH", path: `/volumes/${encodeURIComponent(String(volume))}`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Volume>;
+  }
+
+  /**
+   * Delete a detached persistent NVMe volume.
+   *
+   * Needs `compute:manage`.
+   */
+  deleteVolume(volume: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteVolume", method: "DELETE", path: `/volumes/${encodeURIComponent(String(volume))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Attach a local NVMe persistent volume exclusively to a worker or sandbox at mount_path (/dev/vdc ->
+   * /data).
+   *
+   * Needs `compute:manage`.
+   */
+  attachVolume(volume: string, body: VolumeAttach, options?: RequestOptions): Promise<Volume> {
+    return this.transport.request({ operation: "attachVolume", method: "POST", path: `/volumes/${encodeURIComponent(String(volume))}/actions/attach`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<Volume>;
+  }
+
+  /**
+   * Detach a persistent NVMe volume from its currently attached workload.
+   *
+   * Needs `compute:manage`.
+   */
+  detachVolume(volume: string, options?: RequestOptions): Promise<Volume> {
+    return this.transport.request({ operation: "detachVolume", method: "POST", path: `/volumes/${encodeURIComponent(String(volume))}/actions/detach`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<Volume>;
+  }
+
+  /**
+   * List point-in-time object-storage snapshots for a volume.
+   *
+   * Needs `compute:read`.
+   */
+  listVolumeSnapshots(volume: string, options?: RequestOptions): Promise<ListVolumeSnapshotsResponse> {
+    return this.transport.request({ operation: "listVolumeSnapshots", method: "GET", path: `/volumes/${encodeURIComponent(String(volume))}/snapshots`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListVolumeSnapshotsResponse>;
+  }
+
+  /**
+   * Capture an on-demand object-storage snapshot of a local NVMe volume for backup or cross-region restore.
+   *
+   * Needs `compute:manage`.
+   */
+  createVolumeSnapshot(volume: string, body?: VolumeSnapshotCreate, options?: RequestOptions): Promise<VolumeSnapshot> {
+    return this.transport.request({ operation: "createVolumeSnapshot", method: "POST", path: `/volumes/${encodeURIComponent(String(volume))}/snapshots`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<VolumeSnapshot>;
+  }
+
+  /**
+   * Delete a volume snapshot by vsn_ ID or name.
+   *
+   * Needs `compute:manage`.
+   */
+  deleteVolumeSnapshot(volume: string, snapshot: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteVolumeSnapshot", method: "DELETE", path: `/volumes/${encodeURIComponent(String(volume))}/snapshots/${encodeURIComponent(String(snapshot))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * List ephemeral Firecracker CI runner pools in the environment.
+   *
+   * Needs `compute:read`.
+   */
+  listRunnerPools(options?: RequestOptions): Promise<ListRunnerPoolsResponse> {
+    return this.transport.request({ operation: "listRunnerPools", method: "GET", path: `/runners/pools`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListRunnerPoolsResponse>;
+  }
+
+  /**
+   * Create an ephemeral Firecracker CI runner pool and generate its HMAC webhook secret.
+   *
+   * Needs `compute:manage`.
+   */
+  createRunnerPool(body: CIRunnerPoolCreate, options?: RequestOptions): Promise<CIRunnerPool> {
+    return this.transport.request({ operation: "createRunnerPool", method: "POST", path: `/runners/pools`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<CIRunnerPool>;
+  }
+
+  /**
+   * Get one CI runner pool by ID (rnp_...) or name.
+   *
+   * Needs `compute:read`.
+   */
+  getRunnerPool(pool: string, options?: RequestOptions): Promise<CIRunnerPool> {
+    return this.transport.request({ operation: "getRunnerPool", method: "GET", path: `/runners/pools/${encodeURIComponent(String(pool))}`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<CIRunnerPool>;
+  }
+
+  /**
+   * Update CI runner pool concurrency, labels, cache volume, or credentials.
+   *
+   * Needs `compute:manage`.
+   */
+  updateRunnerPool(pool: string, body: CIRunnerPoolUpdate, options?: RequestOptions): Promise<CIRunnerPool> {
+    return this.transport.request({ operation: "updateRunnerPool", method: "PATCH", path: `/runners/pools/${encodeURIComponent(String(pool))}`, query: undefined, body: body, bodyKind: "json", mutation: true, result: "json", headers: undefined }, options) as Promise<CIRunnerPool>;
+  }
+
+  /**
+   * Delete a CI runner pool and stop accepting webhook dispatches for it.
+   *
+   * Needs `compute:manage`.
+   */
+  deleteRunnerPool(pool: string, options?: RequestOptions): Promise<void> {
+    return this.transport.request({ operation: "deleteRunnerPool", method: "DELETE", path: `/runners/pools/${encodeURIComponent(String(pool))}`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "empty", headers: undefined }, options) as Promise<void>;
+  }
+
+  /**
+   * Rotate a CI runner pool's HMAC-SHA256 webhook signing secret.
+   *
+   * Needs `compute:manage`.
+   */
+  rotateRunnerWebhookSecret(pool: string, options?: RequestOptions): Promise<CIRunnerPool> {
+    return this.transport.request({ operation: "rotateRunnerWebhookSecret", method: "POST", path: `/runners/pools/${encodeURIComponent(String(pool))}/actions/rotate-webhook-secret`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<CIRunnerPool>;
+  }
+
+  /**
+   * List recent ephemeral Firecracker CI runner jobs.
+   *
+   * Needs `compute:read`.
+   */
+  listRunnerJobs(query?: { pool?: string; state?: "queued" | "booting" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out" | "rejected"; limit?: number }, options?: RequestOptions): Promise<ListRunnerJobsResponse> {
+    return this.transport.request({ operation: "listRunnerJobs", method: "GET", path: `/runners/jobs`, query: query, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<ListRunnerJobsResponse>;
+  }
+
+  /**
+   * Cancel an active CI runner job and immediately destroy its ephemeral Firecracker microVM.
+   *
+   * Needs `compute:deploy`.
+   */
+  cancelRunnerJob(job: string, options?: RequestOptions): Promise<CIRunnerJob> {
+    return this.transport.request({ operation: "cancelRunnerJob", method: "POST", path: `/runners/jobs/${encodeURIComponent(String(job))}/actions/cancel`, query: undefined, body: undefined, bodyKind: "none", mutation: true, result: "json", headers: undefined }, options) as Promise<CIRunnerJob>;
+  }
+
+  /**
+   * Current UTC month CI runner usage, normalized 4-vCPU minutes, and estimated GitHub Actions cost saved.
+   *
+   * Needs `compute:read`.
+   */
+  getRunnerSavings(options?: RequestOptions): Promise<CIRunnerSavings> {
+    return this.transport.request({ operation: "getRunnerSavings", method: "GET", path: `/runners/savings`, query: undefined, body: undefined, bodyKind: "none", mutation: false, result: "json", headers: undefined }, options) as Promise<CIRunnerSavings>;
   }
 
   /**
