@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: impulse-4cpu
     permissions:
       contents: write
       id-token: write
